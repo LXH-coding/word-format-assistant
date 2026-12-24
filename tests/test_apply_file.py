@@ -748,7 +748,7 @@ def test_api_batch_thread_cancel_and_write_guard(monkeypatch: pytest.MonkeyPatch
             "message": "fake",
         }
 
-    monkeypatch.setattr(main_module, "process_batch", fake_process_batch)
+    monkeypatch.setattr("app.engine.apply_file.process_batch", fake_process_batch)
     api = main_module.Api()
     started = api.start_batch(str(tmp_path), "office_common", "apply", "all")
     assert started["ok"] is True
