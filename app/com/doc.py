@@ -31,14 +31,6 @@ WD_TO_ALIGN = {0: "left", 1: "center", 2: "right", 3: "justify", 4: "justify"}
 
 
 def resolve_style(doc: Any, role: str, style_name: str | None = None) -> Any | None:
-    builtin_default_names = {
-        "标题": "title",
-        "标题 1": "heading1",
-        "标题 2": "heading2",
-        "标题 3": "heading3",
-        "正文": "body",
-        "题注": "caption_figure",
-    }
     english_builtin = {"normal", "heading 1", "heading 2", "heading 3", "title", "caption"}
     is_builtin_name = (
         style_name in ("正文", "标题", "标题 1", "标题 2", "标题 3", "题注")
