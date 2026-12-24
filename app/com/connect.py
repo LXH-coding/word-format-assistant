@@ -128,12 +128,15 @@ def _doc_root_hwnd(doc: Any) -> int:
 
 def _discover() -> list[tuple[dict[str, Any], Any, Any]]:
     found: list[tuple[dict[str, Any], Any, Any]] = []
-    seen: set[tuple[str, int, str]] = set()
 
     def collect(app: Any, doc: Any) -> None:
         try:
             if not _looks_like_document(doc):
                 return
+            try:
+                app = doc.Application
+            except Exception:
+                pass
             full_name = str(doc.FullName or doc.Name or "")
             name = str(doc.Name or full_name)
             doc_path = str(doc.Path or "")
@@ -143,14 +146,21 @@ def _discover() -> list[tuple[dict[str, Any], Any, Any]]:
             return
         hwnd = _doc_root_hwnd(doc)
         pid = hwnd_pid(hwnd)
-        dedupe_key = (os.path.normcase(app_path), pid, os.path.normcase(full_name))
-        if dedupe_key in seen:
-            return
+        full_norm = os.path.normcase(full_name)
+        for _, _, existing_doc in found:
+            try:
+                if existing_doc is doc:
+                    return
+            except Exception:
+                pass
+        for info0, _, _ in found:
+            if os.path.normcase(info0["full_name"]) != full_norm:
+                continue
+            pid0 = hwnd_pid(info0["hwnd"])
+            if (pid and pid0 and pid == pid0) or info0["hwnd"] == hwnd or not pid or not pid0:
+                return
         info = {
-            "key": json.dumps(
-                [os.path.normcase(app_path), pid, os.path.normcase(full_name)],
-                ensure_ascii=False,
-            ),
+            "key": "",
             "name": name,
             "full_name": full_name,
             "path": os.path.join(doc_path, name) if doc_path else "",
@@ -160,7 +170,6 @@ def _discover() -> list[tuple[dict[str, Any], Any, Any]]:
             "hwnd": hwnd,
             "z_order": z_order_of(hwnd),
         }
-        seen.add(dedupe_key)
         found.append((info, app, doc))
 
     try:
@@ -204,7 +213,17 @@ def _discover() -> list[tuple[dict[str, Any], Any, Any]]:
                 continue
             collect(app, doc)
 
-    found.sort(key=lambda item: (item[0]["z_order"], item[0]["name"]))
+    found.sort(key=lambda item: (item[0]["z_order"], os.path.normcase(item[0]["full_name"])))
+    name_counts: dict[str, int] = {}
+    for info, _, _ in found:
+        k = os.path.normcase(info["full_name"])
+        name_counts[k] = name_counts.get(k, 0) + 1
+    for info, _, _ in found:
+        k = os.path.normcase(info["full_name"])
+        parts: list[Any] = [k]
+        if name_counts[k] > 1:
+            parts.append(info["hwnd"])
+        info["key"] = json.dumps(parts, ensure_ascii=False)
     return found
 
 
@@ -213,9 +232,30 @@ def list_open_docs() -> list[dict[str, Any]]:
 
 
 def attach(key: str) -> tuple[Any, Any]:
+    hint_hwnd: int | None = None
+    try:
+        parsed = json.loads(key)
+        if isinstance(parsed, list) and parsed:
+            target_norm = str(parsed[0])
+            if len(parsed) > 1 and parsed[1]:
+                hint_hwnd = int(parsed[1])
+        else:
+            target_norm = ""
+    except Exception:
+        target_norm = ""
+
+    candidates: list[tuple[dict[str, Any], Any, Any]] = []
     for info, app, doc in _discover():
         if info["key"] == key:
             return app, doc
+        if target_norm and os.path.normcase(info["full_name"]) == target_norm:
+            candidates.append((info, app, doc))
+    if hint_hwnd:
+        for info, app, doc in candidates:
+            if info["hwnd"] == hint_hwnd:
+                return app, doc
+    if candidates:
+        return candidates[0][1], candidates[0][2]
     raise OfficeError("该文档已关闭或不在 Word/WPS 中打开，请刷新文档列表")
 
 
