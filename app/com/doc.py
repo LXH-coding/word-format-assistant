@@ -123,8 +123,12 @@ def read_para_state(para: Any, spec: dict[str, Any] | None = None) -> dict[str, 
         safe("font_cn", lambda: str(rng.Font.NameFarEast or rng.Font.Name))
     if "font_en" in spec or not spec:
         safe("font_en", lambda: str(rng.Font.Name or rng.Font.NameAscii))
+    def read_size():
+        value = float(rng.Font.Size)
+        return round(value, 2) if 0 < value < 1000 else None
+
     if "size_pt" in spec or not spec:
-        safe("size_pt", lambda: float(rng.Font.Size) if rng.Font.Size > 0 else None)
+        safe("size_pt", read_size)
     if "bold" in spec or not spec:
         safe("bold", lambda: bool(rng.Font.Bold) if rng.Font.Bold in (-1, 0, 1, True, False) else None)
 
@@ -139,44 +143,35 @@ def read_para_state(para: Any, spec: dict[str, Any] | None = None) -> dict[str, 
                 return {"type": "exact", "pt": round(value, 2)}
             if rule == 5:
                 return {"type": "multiple", "value": round(value / 12.0, 2)}
+            if rule == 2:
+                return {"type": "multiple", "value": 2.0}
             if rule == 0:
                 return {"type": "single"}
             return {"type": "multiple", "value": round(value / 12.0, 2)} if rule == 1 else {"type": "exact", "pt": round(value, 2)}
         safe("line_spacing", read_ls)
 
-    size = state.get("size_pt") or (float(rng.Font.Size) if getattr(rng.Font, "Size", 0) > 0 else 12.0)
+    size = state.get("size_pt") or 12.0
+
+    def unit_indent(char_attr: str, point_attr: str) -> float:
+        try:
+            unit = float(getattr(pf, char_attr))
+            if abs(unit) < 100000:
+                return round(unit, 2)
+        except Exception:
+            pass
+        return round(float(getattr(pf, point_attr)) / max(size, 1.0), 2)
+
     if "first_line_chars" in spec or not spec:
-        def read_first_chars():
-            try:
-                return round(float(pf.CharacterUnitFirstLineIndent), 2)
-            except Exception:
-                return round(float(pf.FirstLineIndent) / max(size, 1.0), 2)
-        safe("first_line_chars", read_first_chars)
+        safe("first_line_chars", lambda: unit_indent("CharacterUnitFirstLineIndent", "FirstLineIndent"))
     if "hanging_chars" in spec or not spec:
         def read_hanging():
-            try:
-                unit = float(pf.CharacterUnitFirstLineIndent)
-                if unit < 0:
-                    return round(-unit, 2)
-            except Exception:
-                pass
-            indent = float(pf.FirstLineIndent)
-            return round(-indent / max(size, 1.0), 2) if indent < 0 else 0
+            val = unit_indent("CharacterUnitFirstLineIndent", "FirstLineIndent")
+            return round(-val, 2) if val < 0 else 0
         safe("hanging_chars", read_hanging)
     if "left_chars" in spec or not spec:
-        def read_left_chars():
-            try:
-                return round(float(pf.CharacterUnitLeftIndent), 2)
-            except Exception:
-                return round(float(pf.LeftIndent) / max(size, 1.0), 2)
-        safe("left_chars", read_left_chars)
+        safe("left_chars", lambda: unit_indent("CharacterUnitLeftIndent", "LeftIndent"))
     if "right_chars" in spec or not spec:
-        def read_right_chars():
-            try:
-                return round(float(pf.CharacterUnitRightIndent), 2)
-            except Exception:
-                return round(float(pf.RightIndent) / max(size, 1.0), 2)
-        safe("right_chars", read_right_chars)
+        safe("right_chars", lambda: unit_indent("CharacterUnitRightIndent", "RightIndent"))
     if "space_before_pt" in spec or not spec:
         safe("space_before_pt", lambda: round(float(pf.SpaceBefore), 2))
     if "space_after_pt" in spec or not spec:
