@@ -230,10 +230,7 @@ def _local_server_command(progid: str) -> str:
         with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, f"{progid}\\CLSID") as key:
             clsid = str(winreg.QueryValueEx(key, "")[0])
     except OSError:
-        try:
-            clsid = str(pythoncom.CLSIDFromProgID(progid))
-        except Exception:
-            clsid = None
+        clsid = None
     if not clsid:
         return ""
     try:
@@ -253,8 +250,7 @@ def start(path: str | None = None, expect_kind: str | None = None, progid: str |
             "请手动在 Word 中打开文档后使用本程序附加"
         )
     try:
-        clsid = pythoncom.CLSIDFromProgID(progid)
-        unk = pythoncom.CoCreateInstance(clsid, None, pythoncom.CLSCTX_LOCAL_SERVER, pythoncom.IID_IDispatch)
+        unk = pythoncom.CoCreateInstance(progid, None, pythoncom.CLSCTX_LOCAL_SERVER, pythoncom.IID_IDispatch)
         app = dynamic.Dispatch(unk)
     except Exception as exc:
         raise OfficeError(f"启动 {progid} 失败：{_exc_detail(exc)}") from exc
