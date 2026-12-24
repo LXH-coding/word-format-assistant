@@ -51,8 +51,8 @@ def _setup_page(doc: Document) -> None:
 def build_gongwen(path: Path) -> Path:
     doc = Document()
     _setup_page(doc)
-    _set_style_fonts(doc.styles["Normal"], "仿宋_GB2312", "Times New Roman", 16)
-    doc.styles["Normal"].paragraph_format.line_spacing = Pt(28)
+    _set_style_fonts(doc.styles["Normal"], "宋体", "Times New Roman", 12)
+    doc.styles["Normal"].paragraph_format.line_spacing = Pt(20)
 
     doc.add_paragraph("关于开展年度检查工作的通知")
     doc.add_paragraph("各有关单位：")
