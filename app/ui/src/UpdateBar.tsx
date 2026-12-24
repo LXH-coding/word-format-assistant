@@ -30,6 +30,21 @@ export default function UpdateBar({ version }: UpdateBarProps) {
   const [manualError, setManualError] = useState('');
   const [notice, setNotice] = useState('');
   const mountedRef = useRef(true);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  const panelOpen = open || Boolean(manualError);
+
+  useEffect(() => {
+    if (!panelOpen) return;
+    const onDown = (event: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
+        setOpen(false);
+        setManualError('');
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [panelOpen]);
 
   const applyState = useCallback((next: UpdateState, fromManual = false) => {
     setState(next);
@@ -142,13 +157,12 @@ export default function UpdateBar({ version }: UpdateBarProps) {
     : state?.pending_on_exit
       ? `v${state?.version} 已登记退出安装`
       : `新版本 v${state?.version} 已就绪，重启生效`;
-  const panelOpen = open || Boolean(manualError);
-
   return (
-    <div className="relative flex min-w-0 flex-1 items-center gap-1.5">
-      <span className="shrink-0">v{version}</span>
+    <div ref={rootRef} className="relative flex min-w-0 flex-1 items-center gap-1.5 text-[11px]" data-testid="update-bar">
+      <span className="shrink-0 text-slate-400">v{version}</span>
       <button
         type="button"
+        data-testid="update-check-btn"
         className="shrink-0 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
         disabled={checking || downloading || busy === 'install'}
         onClick={() => void handleCheck()}
@@ -172,7 +186,10 @@ export default function UpdateBar({ version }: UpdateBarProps) {
         </span>
       )}
       {panelOpen && (
-        <div className="absolute bottom-full left-0 z-50 mb-1.5 w-72 max-w-[calc(100vw-24px)] rounded-lg border border-slate-200 bg-white p-2.5 text-[11px] text-slate-700 shadow-xl">
+        <div
+          data-testid="update-popover"
+          className="absolute bottom-full left-0 z-50 mb-1.5 w-72 max-w-[calc(100vw-24px)] rounded-lg border border-slate-200 bg-white p-2.5 text-[11px] text-slate-700 shadow-xl"
+        >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0 font-semibold text-slate-800">
               {ready

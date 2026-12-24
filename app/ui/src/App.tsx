@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { callApi } from './api';
 import BatchPanel from './BatchPanel';
 import UpdateBar from './UpdateBar';
 import type {
   ApplyResult,
   BootstrapData,
+  BusyAction,
   CheckReport,
   Extraction,
   OpenDoc,
@@ -13,344 +15,46 @@ import type {
   RoleOption,
   ScopeKey,
 } from './types';
-import { SCOPE_OPTIONS } from './types';
+import {
+  planConfirmCount,
+  planNothingToDo,
+  scopeLabel,
+  summarizeReport,
+} from './planGroups';
+import {
+  IconArrowLeft,
+  IconCheck,
+  IconCollapse,
+  IconExpand,
+  IconImport,
+  IconPin,
+  IconRefresh,
+  IconSearch,
+  IconWand,
+  IconX,
+  Spinner,
+} from './icons';
+import DoneView from './components/DoneView';
+import HomeView from './components/HomeView';
+import PlanWorkbench from './components/PlanWorkbench';
+import ReportView from './components/ReportView';
+import TemplateModal from './components/TemplateModal';
 
-type BusyAction = '' | 'plan' | 'apply' | 'check' | 'template' | 'export' | 'override';
+type ViewKey = 'home' | 'report' | 'plan' | 'done';
+type PlanOrigin = 'home' | 'report' | null;
 
-function scopeLabel(scope: string): string {
-  return SCOPE_OPTIONS.find((s) => s.value === scope)?.label ?? scope;
+interface RunMeta {
+  presetName: string;
+  scope: string;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function baseName(path: string): string {
   const parts = path.split(/[\\/]/);
   return parts[parts.length - 1] || path;
-}
-
-function DocBadges({ doc }: { doc: OpenDoc | undefined }) {
-  if (!doc) return null;
-  return (
-    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
-      <span
-        className={`rounded px-1.5 py-0.5 font-medium ${
-          doc.kind === 'wps' ? 'bg-orange-100 text-orange-700' : 'bg-blue-100 text-blue-700'
-        }`}
-      >
-        {doc.kind === 'wps' ? 'WPS 文字' : 'MS Word'}
-      </span>
-      {!doc.path && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">未保存新文档</span>}
-      {doc.path && !doc.saved && (
-        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">有未保存更改</span>
-      )}
-      {doc.path && doc.saved && <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-emerald-700">已保存</span>}
-      {doc.full_name && <span className="max-w-full truncate text-slate-400" title={doc.full_name}>{doc.full_name}</span>}
-    </div>
-  );
-}
-
-interface PlanViewProps {
-  plan: PlanResult;
-  presetName: string;
-  roles: RoleOption[];
-  busy: boolean;
-  onChangeRole: (paraIndex: number, role: string) => void;
-  onConfirm: () => void;
-  onCancel: () => void;
-}
-
-function PlanView({ plan, presetName, roles, busy, onChangeRole, onConfirm, onCancel }: PlanViewProps) {
-  const uncertainItems = plan.items.filter((it) => it.uncertain);
-  const applyItems = plan.items.filter((it) => it.action === 'apply' && !it.uncertain);
-  const restItems = plan.items.filter((it) => it.action !== 'apply' && !it.uncertain);
-  const extra = plan.extra_changes ?? [];
-  const fontWarnings = plan.font_warnings ?? [];
-  const tablesToChange = plan.summary.tables_to_change ?? 0;
-  const nothingToDo = plan.summary.to_change === 0 && extra.length === 0 && tablesToChange === 0;
-
-  const renderRoleSelect = (paraIndex: number, role: string) => (
-    <select
-      className="rounded border border-slate-300 bg-white px-1 py-0.5 text-[11px] text-slate-700 focus:border-blue-500 focus:outline-none"
-      value={role}
-      disabled={busy}
-      onChange={(e) => onChangeRole(paraIndex, e.target.value)}
-      title="手动纠正该段角色后自动刷新清单"
-    >
-      {roles.map((r) => (
-        <option key={r.value} value={r.value}>
-          {r.label}
-        </option>
-      ))}
-    </select>
-  );
-
-  const renderItem = (item: PlanResult['items'][number], amber: boolean) => (
-    <div
-      key={item.para_index}
-      className={`rounded border px-2 py-1.5 ${
-        amber ? 'border-amber-300 bg-amber-50' : 'border-slate-200 bg-white'
-      }`}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="shrink-0 font-mono text-[11px] text-slate-500">#{item.para_index}</span>
-        {renderRoleSelect(item.para_index, item.role)}
-      </div>
-      <div className="mt-1 break-all text-slate-700" title={item.text_preview}>
-        {item.text_preview || '（空白段）'}
-      </div>
-      {amber && <div className="mt-0.5 text-[11px] text-amber-700">待确认：{item.reason}</div>}
-      {item.diffs.length > 0 && (
-        <ul className="mt-1 space-y-0.5 text-[11px] text-slate-600">
-          {item.diffs.map((d, idx) => (
-            <li key={idx}>· {d}</li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-
-  return (
-    <div className="space-y-3">
-      <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-2.5">
-        <div className="flex items-center justify-between">
-          <div className="font-semibold text-blue-900">将改清单 · {presetName}</div>
-          <span className="rounded bg-white px-1.5 py-0.5 text-[11px] text-blue-700">{scopeLabel(plan.scope)}</span>
-        </div>
-        <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
-          <span className="rounded bg-blue-100 px-1.5 py-0.5 text-blue-800">待改 {plan.summary.to_change} 段</span>
-          <span className="rounded bg-white px-1.5 py-0.5 text-slate-600">已合规 {plan.summary.already_ok}</span>
-          <span className="rounded bg-white px-1.5 py-0.5 text-slate-600">跳过 {plan.summary.skipped}</span>
-          {plan.summary.uncertain > 0 && (
-            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">待确认 {plan.summary.uncertain}</span>
-          )}
-          {(plan.summary.tables_total ?? 0) > 0 && (
-            <span className="rounded bg-white px-1.5 py-0.5 text-slate-600">
-              表格 {tablesToChange}/{plan.summary.tables_total} 张待调
-            </span>
-          )}
-        </div>
-      </div>
-
-      {fontWarnings.length > 0 && (
-        <div className="rounded border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-800">
-          <div className="font-medium">字体提示：</div>
-          <ul className="mt-0.5 space-y-0.5">
-            {fontWarnings.map((w, i) => (
-              <li key={i}>· {w}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {extra.length > 0 && (
-        <div className="rounded border border-slate-200 bg-white p-2">
-          <div className="mb-1 font-medium text-slate-700">页面 / 页眉页脚变更（{extra.length}）</div>
-          <ul className="space-y-0.5 text-[11px] text-slate-600">
-            {extra.map((c, i) => (
-              <li key={i}>· {c}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {uncertainItems.length > 0 && (
-        <div>
-          <div className="mb-1.5 font-medium text-amber-800">待确认角色（{uncertainItems.length}）— 可下拉纠正</div>
-          <div className="space-y-1.5">{uncertainItems.map((it) => renderItem(it, true))}</div>
-        </div>
-      )}
-
-      <div>
-        <div className="mb-1.5 font-medium text-slate-700">段落修改明细（{applyItems.length}）</div>
-        {applyItems.length === 0 ? (
-          <div className="rounded border border-dashed border-slate-300 p-2 text-center text-[11px] text-slate-500">
-            {extra.length > 0 || tablesToChange > 0 ? '段落格式已合规，仅调整上方附加项/表格' : '当前范围内段落格式已合规'}
-          </div>
-        ) : (
-          <div className="space-y-1.5">{applyItems.map((it) => renderItem(it, false))}</div>
-        )}
-      </div>
-
-      {restItems.length > 0 && (
-        <details className="rounded border border-slate-200 bg-white px-2 py-1.5">
-          <summary className="cursor-pointer text-[11px] text-slate-500">
-            已合规 / 跳过段落（{restItems.length}）点击展开
-          </summary>
-          <ul className="mt-1.5 space-y-1 text-[11px] text-slate-500">
-            {restItems.map((it) => (
-              <li key={it.para_index} className="flex items-center justify-between gap-2">
-                <span className="truncate">
-                  #{it.para_index} [{it.role_label}] {it.text_preview || '（空）'}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-
-      <div className="rounded bg-slate-100 px-2 py-1.5 text-[11px] leading-relaxed text-slate-600">
-        应用前自动生成内存快照备份；程序不自动保存，改完请按 Ctrl+S（Ctrl+Z 可整步撤销）。
-      </div>
-
-      <div className="flex items-center gap-2">
-        <button
-          className="flex-1 rounded-md bg-blue-600 px-3 py-2 font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
-          disabled={busy || nothingToDo}
-          onClick={onConfirm}
-          title={nothingToDo ? '当前没有需要修改的内容' : '备份后应用上述修改'}
-        >
-          {busy ? '处理中…' : '确认应用'}
-        </button>
-        <button
-          className="rounded-md border border-slate-300 bg-white px-4 py-2 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          disabled={busy}
-          onClick={onCancel}
-        >
-          取消
-        </button>
-      </div>
-    </div>
-  );
-}
-
-interface ReportViewProps {
-  report: CheckReport;
-  busy: boolean;
-  onExport: () => void;
-  onClose: () => void;
-  onGoApply: () => void;
-}
-
-function ReportView({ report, busy, onExport, onClose, onGoApply }: ReportViewProps) {
-  const s = report.summary;
-  return (
-    <div className="space-y-3">
-      <div className="rounded-lg border border-slate-200 bg-white p-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="truncate font-semibold text-slate-800" title={report.doc_name}>
-            检查报告 · {report.doc_name}
-          </div>
-          <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">
-            {scopeLabel(report.scope)}
-          </span>
-        </div>
-        <div className="mt-1 text-[11px] text-slate-400">{report.generated_at}</div>
-        <div className="mt-2 grid grid-cols-3 gap-1.5 text-center text-[11px]">
-          <div className="rounded bg-slate-50 p-1.5">
-            <div className="text-base font-semibold text-slate-800">{s.para_total}</div>
-            <div className="text-slate-500">总段落</div>
-          </div>
-          <div className="rounded bg-red-50 p-1.5">
-            <div className="text-base font-semibold text-red-600">{s.noncompliant_paras}</div>
-            <div className="text-red-600/80">不合规段</div>
-          </div>
-          <div className="rounded bg-emerald-50 p-1.5">
-            <div className="text-base font-semibold text-emerald-600">{s.already_ok}</div>
-            <div className="text-emerald-600/80">已合规</div>
-          </div>
-          <div className="rounded bg-amber-50 p-1.5">
-            <div className="text-sm font-semibold text-amber-700">{s.uncertain_paras}</div>
-            <div className="text-amber-700/80">待确认角色</div>
-          </div>
-          <div className="rounded bg-slate-50 p-1.5 col-span-2">
-            <div className="text-sm font-semibold text-slate-800">
-              {s.noncompliant_tables} / {s.tables_total}
-            </div>
-            <div className="text-slate-500">不合规表格 / 总表格</div>
-          </div>
-        </div>
-      </div>
-
-      {report.warnings.length > 0 && (
-        <div className="rounded border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-800">
-          {report.warnings.map((w, i) => (
-            <div key={i}>· {w}</div>
-          ))}
-        </div>
-      )}
-
-      {report.extra_changes.length > 0 && (
-        <div className="rounded border border-slate-200 bg-white p-2">
-          <div className="mb-1 font-medium text-slate-700">页面 / 页眉页脚差异</div>
-          <ul className="space-y-0.5 text-[11px] text-slate-600">
-            {report.extra_changes.map((c, i) => (
-              <li key={i}>· {c}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      <div>
-        <div className="mb-1.5 font-medium text-slate-700">不合规段落（{report.noncompliant.length}）</div>
-        {report.noncompliant.length === 0 ? (
-          <div className="rounded border border-dashed border-emerald-300 bg-emerald-50/50 p-2 text-center text-[11px] text-emerald-700">
-            当前检查范围内段落格式全部合规
-          </div>
-        ) : (
-          <div className="space-y-1.5">
-            {report.noncompliant.map((it) => (
-              <div key={it.para_index} className="rounded border border-slate-200 bg-white px-2 py-1.5">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-mono text-slate-500">#{it.para_index}</span>
-                  <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700">{it.role_label}</span>
-                </div>
-                <div className="mt-1 break-all text-slate-800" title={it.text_preview}>
-                  {it.text_preview || '（空白段）'}
-                </div>
-                <ul className="mt-1 space-y-0.5 text-[11px] text-red-600">
-                  {it.diffs.map((d, idx) => (
-                    <li key={idx}>· {d}</li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {report.uncertain.length > 0 && (
-        <details className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5">
-          <summary className="cursor-pointer font-medium text-amber-800">
-            角色待确认段落（{report.uncertain.length}）点击展开
-          </summary>
-          <div className="mt-1.5 space-y-1.5">
-            {report.uncertain.map((it) => (
-              <div key={it.para_index} className="rounded bg-white/80 p-1.5 text-[11px]">
-                <div className="text-amber-800">
-                  #{it.para_index} [{it.role_label}] {it.reason}
-                </div>
-                <div className="mt-0.5 truncate text-slate-600" title={it.text_preview}>
-                  {it.text_preview}
-                </div>
-              </div>
-            ))}
-          </div>
-        </details>
-      )}
-
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          className="rounded-md bg-blue-600 px-3 py-2 font-medium text-white hover:bg-blue-700 disabled:bg-slate-300"
-          disabled={busy}
-          onClick={onGoApply}
-        >
-          按此范围规范化
-        </button>
-        <button
-          className="rounded-md border border-slate-300 bg-white px-3 py-2 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          disabled={busy}
-          onClick={onExport}
-        >
-          导出 JSON
-        </button>
-        <button
-          className="rounded-md border border-slate-300 bg-white px-3 py-2 text-slate-600 hover:bg-slate-50 disabled:opacity-50"
-          disabled={busy}
-          onClick={onClose}
-        >
-          返回
-        </button>
-      </div>
-    </div>
-  );
 }
 
 export default function App() {
@@ -363,19 +67,22 @@ export default function App() {
   const [roles, setRoles] = useState<RoleOption[]>([]);
   const [onTop, setOnTop] = useState(true);
   const [expanded, setExpanded] = useState(false);
+  const [viewportWide, setViewportWide] = useState(false);
 
   const [scope, setScope] = useState<ScopeKey>('all');
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const [plan, setPlan] = useState<PlanResult | null>(null);
   const [planPresetName, setPlanPresetName] = useState('');
+  const [planOrigin, setPlanOrigin] = useState<PlanOrigin>(null);
+  const [planSessionId, setPlanSessionId] = useState(0);
   const [report, setReport] = useState<CheckReport | null>(null);
   const [applyResult, setApplyResult] = useState<ApplyResult | null>(null);
+  const [runMeta, setRunMeta] = useState<RunMeta | null>(null);
 
   const [extraction, setExtraction] = useState<Extraction | null>(null);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [templateName, setTemplateName] = useState('');
 
-  const [menuOpen, setMenuOpen] = useState(false);
   const [busyAction, setBusyAction] = useState<BusyAction>('');
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
@@ -383,12 +90,22 @@ export default function App() {
   const [batchOpen, setBatchOpen] = useState(false);
 
   const busy = busyAction !== '';
-  const menuRef = useRef<HTMLDivElement>(null);
+  const wideMode = expanded || viewportWide;
+  const view: ViewKey = applyResult ? 'done' : plan ? 'plan' : report ? 'report' : 'home';
+  const currentDoc = useMemo(() => docs.find((doc) => doc.key === docKey), [docs, docKey]);
+  const currentPreset = useMemo(
+    () => presets.find((preset) => preset.id === presetId),
+    [presets, presetId],
+  );
+  const reportSummary = useMemo(() => (report ? summarizeReport(report) : null), [report]);
+  const nothingToDo = plan ? planNothingToDo(plan) : true;
+  const confirmCount = plan ? planConfirmCount(plan) : 0;
+
   const pollInFlight = useRef(false);
   const docKeyRef = useRef('');
+  const viewRef = useRef<ViewKey>('home');
   docKeyRef.current = docKey;
-
-  const currentDoc = useMemo(() => docs.find((d) => d.key === docKey), [docs, docKey]);
+  viewRef.current = view;
 
   const refreshDocs = useCallback(async (manual: boolean) => {
     if (pollInFlight.current) return;
@@ -398,20 +115,33 @@ export default function App() {
       const res = await callApi<{ docs: OpenDoc[] }>('list_documents');
       const nextDocs = res.docs || [];
       setDocs(nextDocs);
-      const cur = docKeyRef.current;
-      if (!cur || !nextDocs.some((d) => d.key === cur)) {
-        setDocKey(nextDocs[0]?.key ?? '');
+      const currentKey = docKeyRef.current;
+      if (!currentKey) {
+        const nextKey = nextDocs[0]?.key ?? '';
+        docKeyRef.current = nextKey;
+        setDocKey(nextKey);
+      } else if (!nextDocs.some((doc) => doc.key === currentKey) && viewRef.current === 'home') {
+        const nextKey = nextDocs[0]?.key ?? '';
+        docKeyRef.current = nextKey;
+        setDocKey(nextKey);
       }
       if (manual) {
         setError('');
-        setNotice(nextDocs.length ? `已刷新，发现 ${nextDocs.length} 篇打开的文档` : '未发现已打开的 Word/WPS 文档');
+        setNotice('');
       }
-    } catch (e) {
-      if (manual) setError(e instanceof Error ? e.message : String(e));
+    } catch (err) {
+      if (manual) setError(errorMessage(err));
     } finally {
       pollInFlight.current = false;
       if (manual) setRefreshing(false);
     }
+  }, []);
+
+  useEffect(() => {
+    const onResize = () => setViewportWide(window.innerWidth >= 600);
+    setViewportWide(window.innerWidth >= 600);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
   }, []);
 
   useEffect(() => {
@@ -434,25 +164,27 @@ export default function App() {
         const settings = data.settings || {};
         const lastPreset = typeof settings.last_preset === 'string' ? settings.last_preset : '';
         const chosenPreset =
-          (lastPreset && data.presets.some((p) => p.id === lastPreset) && lastPreset) ||
-          data.presets[0]?.id ||
-          '';
+          lastPreset && data.presets.some((preset) => preset.id === lastPreset)
+            ? lastPreset
+            : data.presets[0]?.id || '';
         setPresetId(chosenPreset);
         setOnTop(settings.on_top !== undefined ? Boolean(settings.on_top) : true);
         const initialKey = data.docs[0]?.key ?? '';
         setDocKey(initialKey);
         docKeyRef.current = initialKey;
-        setExpanded(window.innerWidth > 520);
+        const initialWide = window.innerWidth > 520;
+        setExpanded(initialWide);
+        setViewportWide(window.innerWidth >= 600);
         setReady(true);
-      } catch (e) {
+      } catch (err) {
         if (!cancelled) {
-          setError(e instanceof Error ? e.message : String(e));
+          setError(errorMessage(err));
           setReady(true);
         }
       }
     };
 
-    init();
+    void init();
     return () => {
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
@@ -467,51 +199,53 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [ready, refreshDocs]);
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
-  }, [menuOpen]);
-
   const resetResultViews = () => {
     setPlan(null);
     setReport(null);
     setApplyResult(null);
+    setPlanOrigin(null);
+    setRunMeta(null);
     setOverrides({});
     setError('');
     setNotice('');
   };
 
   const handleSelectDoc = (key: string) => {
+    if (busy) return;
     docKeyRef.current = key;
     setDocKey(key);
     resetResultViews();
   };
 
   const handleSelectPreset = (id: string) => {
+    if (busy) return;
     setPresetId(id);
     setScope('all');
     resetResultViews();
     void callApi('save_last_preset', id).catch(() => undefined);
   };
 
-  const startPlan = async (targetScope: ScopeKey, customOverrides?: Record<string, string>) => {
-    setMenuOpen(false);
-    if (!docKey) {
-      setError('请先在 WPS 或 Word 中打开文档，然后点击「刷新」');
+  const handleScopeChange = (nextScope: ScopeKey) => {
+    if (busy) return;
+    setScope(nextScope);
+    setNotice('');
+  };
+
+  const startPlan = async (
+    targetScope: ScopeKey,
+    customOverrides: Record<string, string>,
+    origin: 'home' | 'report',
+  ) => {
+    if (busy) return;
+    if (!docKey || !presetId) {
+      setError('请先在 WPS 或 Word 中打开文档，并选择格式预设');
       return;
     }
-    setScope(targetScope);
     setBusyAction('plan');
     setError('');
     setNotice('');
+    const nextOverrides = origin === 'home' ? {} : customOverrides;
     try {
-      const nextOverrides = customOverrides ?? {};
       const res = await callApi<{ plan: PlanResult; preset_name: string }>(
         'get_plan',
         docKey,
@@ -519,43 +253,83 @@ export default function App() {
         targetScope,
         nextOverrides,
       );
+      setScope(targetScope);
       setOverrides(nextOverrides);
       setPlan(res.plan);
       setPlanPresetName(res.preset_name);
-      setReport(null);
+      setPlanOrigin(origin);
+      if (origin === 'home') setReport(null);
       setApplyResult(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setRunMeta(null);
+      setPlanSessionId((current) => current + 1);
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setBusyAction('');
     }
   };
 
-  const handleChangeRole = async (paraIndex: number, role: string) => {
-    if (!plan || busy) return;
-    const nextOverrides = { ...overrides, [String(paraIndex)]: role };
+  const handleChangeRoles = async (updates: Record<string, string>): Promise<boolean> => {
+    if (!plan || busy) return false;
+    const previousOverrides = overrides;
+    const nextOverrides = { ...overrides, ...updates };
     setOverrides(nextOverrides);
     setBusyAction('override');
     setError('');
+    setNotice('');
     try {
       const res = await callApi<{ plan: PlanResult; preset_name: string }>(
         'get_plan',
         docKey,
         presetId,
-        (plan.scope as ScopeKey) || scope,
+        plan.scope,
         nextOverrides,
       );
       setPlan(res.plan);
       setPlanPresetName(res.preset_name);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      return true;
+    } catch (err) {
+      setOverrides(previousOverrides);
+      setError(errorMessage(err));
+      return false;
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleResetOverrides = async (): Promise<boolean> => {
+    if (!plan || busy) return false;
+    const previousOverrides = overrides;
+    setOverrides({});
+    setBusyAction('override');
+    setError('');
+    setNotice('');
+    try {
+      const res = await callApi<{ plan: PlanResult; preset_name: string }>(
+        'get_plan',
+        docKey,
+        presetId,
+        plan.scope,
+        {},
+      );
+      setPlan(res.plan);
+      setPlanPresetName(res.preset_name);
+      return true;
+    } catch (err) {
+      setOverrides(previousOverrides);
+      setError(errorMessage(err));
+      return false;
     } finally {
       setBusyAction('');
     }
   };
 
   const handleApply = async () => {
-    if (!plan || busy) return;
+    if (!plan || busy || planNothingToDo(plan)) return;
+    const meta: RunMeta = {
+      presetName: planPresetName || currentPreset?.name || '格式预设',
+      scope: plan.scope,
+    };
     setBusyAction('apply');
     setError('');
     setNotice('');
@@ -569,33 +343,94 @@ export default function App() {
         plan,
         currentDoc?.name || '文档',
       );
+      setRunMeta(meta);
       setApplyResult(res.result);
       setPlan(null);
       setReport(null);
-      setScope('all');
+      setPlanOrigin(null);
+      setOverrides({});
       void refreshDocs(false);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setBusyAction('');
     }
   };
 
   const handleCheck = async () => {
-    if (!docKey) {
-      setError('请先在 WPS 或 Word 中打开文档，然后点击「刷新」');
+    if (busy) return;
+    if (!docKey || !presetId) {
+      setError('请先在 WPS 或 Word 中打开文档，并选择格式预设');
       return;
     }
     setBusyAction('check');
     setError('');
     setNotice('');
     try {
-      const res = await callApi<{ report: CheckReport }>('run_check', docKey, presetId, scope, overrides);
+      const res = await callApi<{ report: CheckReport }>(
+        'run_check',
+        docKey,
+        presetId,
+        scope,
+        {},
+      );
+      setOverrides({});
       setReport(res.report);
       setPlan(null);
+      setPlanOrigin(null);
       setApplyResult(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setRunMeta(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleReportRoleChange = async (paraIndex: number, role: string) => {
+    if (!report || busy) return;
+    const previousOverrides = overrides;
+    const nextOverrides = { ...overrides, [String(paraIndex)]: role };
+    setOverrides(nextOverrides);
+    setBusyAction('override');
+    setError('');
+    setNotice('');
+    try {
+      const res = await callApi<{ report: CheckReport }>(
+        'run_check',
+        docKey,
+        presetId,
+        report.scope || scope,
+        nextOverrides,
+      );
+      setReport(res.report);
+    } catch (err) {
+      setOverrides(previousOverrides);
+      setError(errorMessage(err));
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleResetReportOverrides = async () => {
+    if (!report || busy) return;
+    const previousOverrides = overrides;
+    setOverrides({});
+    setBusyAction('override');
+    setError('');
+    setNotice('');
+    try {
+      const res = await callApi<{ report: CheckReport }>(
+        'run_check',
+        docKey,
+        presetId,
+        report.scope || scope,
+        {},
+      );
+      setReport(res.report);
+    } catch (err) {
+      setOverrides(previousOverrides);
+      setError(errorMessage(err));
     } finally {
       setBusyAction('');
     }
@@ -605,11 +440,15 @@ export default function App() {
     if (!report || busy) return;
     setBusyAction('export');
     setError('');
+    setNotice('');
     try {
-      const res = await callApi<{ cancelled?: boolean; path?: string }>('export_report_dialog', report);
+      const res = await callApi<{ cancelled?: boolean; path?: string }>(
+        'export_report_dialog',
+        report,
+      );
       if (res.path) setNotice(`检查报告已导出：${res.path}`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setBusyAction('');
     }
@@ -621,19 +460,23 @@ export default function App() {
     setError('');
     setNotice('');
     try {
-      const picked = await callApi<{ path: string }>('pick_template');
+      const picked = await callApi<{ path?: string }>('pick_template');
       if (!picked.path) return;
-      const res = await callApi<{ extraction: Extraction }>('extract_template', picked.path, presetId || null);
+      const res = await callApi<{ extraction: Extraction }>(
+        'extract_template',
+        picked.path,
+        presetId || null,
+      );
       const ext = res.extraction;
       const initialMapping: Record<string, string> = {};
-      for (const c of ext.style_candidates || []) {
-        initialMapping[c.style_id] = c.suggested_role || '';
+      for (const candidate of ext.style_candidates || []) {
+        initialMapping[candidate.style_id] = candidate.suggested_role || '';
       }
       setExtraction(ext);
       setMapping(initialMapping);
       setTemplateName(ext.preset_draft?.name || `${baseName(picked.path)} 预设`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setBusyAction('');
     }
@@ -661,11 +504,17 @@ export default function App() {
       setScope('all');
       setNotice(`已保存自定义预设「${res.saved.name}」并选中，可直接用于规范化`);
       void callApi('save_last_preset', res.saved.id).catch(() => undefined);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setBusyAction('');
     }
+  };
+
+  const closeModal = () => {
+    if (busy) return;
+    setExtraction(null);
+    setError('');
   };
 
   const toggleOnTop = async () => {
@@ -673,380 +522,592 @@ export default function App() {
     setOnTop(next);
     try {
       await callApi('set_on_top', next);
-    } catch (e) {
+    } catch (err) {
       setOnTop(!next);
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorMessage(err));
     }
   };
 
   const toggleExpanded = async () => {
-    const next = !expanded;
+    const previousExpanded = expanded;
+    const next = !wideMode;
     setExpanded(next);
+    if (!next) setViewportWide(false);
     try {
       await callApi('set_expanded', next);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch (err) {
+      setExpanded(previousExpanded);
+      setViewportWide(window.innerWidth >= 600);
+      setError(errorMessage(err));
     }
   };
 
-  const closeModal = () => {
-    if (busy) return;
-    setExtraction(null);
+  const handleCancelPlan = async () => {
+    if (!plan || busy) return;
+    const backToReport = planOrigin === 'report' && report !== null;
+    const targetScope = (plan.scope as ScopeKey) || scope;
+    const currentOverrides = overrides;
+    setPlan(null);
+    setPlanOrigin(null);
+    setError('');
+    setNotice('');
+    if (backToReport) {
+      setBusyAction('override');
+      try {
+        const res = await callApi<{ report: CheckReport }>(
+          'run_check',
+          docKey,
+          presetId,
+          targetScope,
+          currentOverrides,
+        );
+        setReport(res.report);
+      } catch (err) {
+        setError(errorMessage(err));
+      } finally {
+        setBusyAction('');
+      }
+    } else {
+      setOverrides({});
+      setReport(null);
+      setRunMeta(null);
+    }
   };
 
-  const singleScopes = SCOPE_OPTIONS.filter((s) => s.value !== 'all');
-  const docCount = docs.length;
+  const handleCloseReport = () => {
+    if (busy) return;
+    setReport(null);
+    setOverrides({});
+    setError('');
+    setNotice('');
+  };
+
+  const handleContinue = () => {
+    if (busy) return;
+    setApplyResult(null);
+    setPlan(null);
+    setReport(null);
+    setPlanOrigin(null);
+    setRunMeta(null);
+    setOverrides({});
+    setScope('all');
+    setError('');
+    setNotice('');
+    void refreshDocs(false);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const inEditable = Boolean(
+        target?.closest('input, textarea, select, [contenteditable="true"]'),
+      );
+      const inControl = Boolean(
+        target?.closest('button, a, [role="button"], [role="tab"]'),
+      );
+      if (event.key === 'Escape') {
+        if (batchOpen) return;
+        if (extraction) {
+          if (!busy) {
+            event.preventDefault();
+            closeModal();
+          }
+          return;
+        }
+        if (busy) return;
+        if (view === 'plan') {
+          event.preventDefault();
+          void handleCancelPlan();
+        } else if (view === 'report') {
+          event.preventDefault();
+          handleCloseReport();
+        } else if (view === 'done') {
+          event.preventDefault();
+          handleContinue();
+        }
+        return;
+      }
+      if (
+        event.key === 'Enter' &&
+        view === 'plan' &&
+        !extraction &&
+        !batchOpen &&
+        !busy &&
+        !inEditable &&
+        !inControl &&
+        !nothingToDo
+      ) {
+        event.preventDefault();
+        void handleApply();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  let busyLabel = '';
+  if (busyAction === 'plan') {
+    busyLabel = view === 'report' ? '正在生成修复预览…' : '正在生成将改清单…';
+  } else if (busyAction === 'check') {
+    busyLabel = '正在只读检查文档…';
+  } else if (busyAction === 'apply') {
+    busyLabel = '正在备份并应用修改…';
+  } else if (busyAction === 'override') {
+    busyLabel = '正在按新角色刷新清单…';
+  } else if (busyAction === 'export') {
+    busyLabel = '正在导出报告…';
+  } else if (busyAction === 'template') {
+    busyLabel = '正在处理模板…';
+  }
+
+  const headerDocName = currentDoc?.name || report?.doc_name || '当前文档';
+  const contextMeta =
+    view === 'plan'
+      ? `${planPresetName || currentPreset?.name || '格式预设'} · ${scopeLabel(plan?.scope ?? scope)}`
+      : view === 'report'
+        ? `${currentPreset?.name || '格式预设'} · ${scopeLabel(report?.scope ?? scope)}`
+        : view === 'done'
+          ? `${runMeta?.presetName || '格式预设'} · ${scopeLabel(runMeta?.scope ?? scope)}`
+          : '';
+  const backTitle =
+    view === 'plan'
+      ? planOrigin === 'report'
+        ? '返回检查报告 (Esc)'
+        : '取消并返回任务台 (Esc)'
+      : view === 'report'
+        ? '返回任务台 (Esc)'
+        : '完成并返回任务台 (Esc)';
+
+  const handleContextBack = () => {
+    if (busy) return;
+    if (view === 'plan') void handleCancelPlan();
+    else if (view === 'report') handleCloseReport();
+    else if (view === 'done') handleContinue();
+  };
+
+  const homeHeader = (
+    <div className="px-3 py-2">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-blue-600 text-white shadow-sm">
+            <IconWand className="h-3.5 w-3.5" />
+          </span>
+          <span className="truncate text-[12.5px] font-semibold tracking-tight text-slate-900">
+            Word 排版助手
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <HeaderIconButton
+            label={onTop ? '取消窗口置顶' : '窗口置顶'}
+            testId="toggle-on-top"
+            active={onTop}
+            onClick={() => void toggleOnTop()}
+          >
+            <IconPin className="h-3.5 w-3.5" />
+          </HeaderIconButton>
+          <HeaderIconButton
+            label={wideMode ? '收起为窄面板 (380px)' : '展开为双栏工作台 (720px)'}
+            testId="toggle-expand"
+            active={wideMode}
+            onClick={() => void toggleExpanded()}
+          >
+            {wideMode ? <IconCollapse className="h-3.5 w-3.5" /> : <IconExpand className="h-3.5 w-3.5" />}
+          </HeaderIconButton>
+        </div>
+      </div>
+
+      <div className="mt-1.5 flex items-center gap-1.5">
+        <select
+          data-testid="doc-select"
+          aria-label="目标文档"
+          value={docKey}
+          disabled={busy}
+          onChange={(event) => handleSelectDoc(event.target.value)}
+          className="h-8 min-w-0 flex-1 rounded-md border border-slate-200 bg-slate-50/70 px-2 text-[11.5px] text-slate-700 outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/15 disabled:opacity-60"
+        >
+          {docs.length === 0 && <option value="">未发现已打开的文档</option>}
+          {docs.map((doc) => (
+            <option key={doc.key} value={doc.key}>
+              {doc.name}
+              {doc.kind === 'wps' ? ' · WPS' : ' · Word'}
+              {!doc.path ? ' · 未保存' : !doc.saved ? ' · 有改动' : ''}
+            </option>
+          ))}
+        </select>
+        {currentDoc && <DocBadges doc={currentDoc} />}
+        <button
+          type="button"
+          data-testid="refresh-docs"
+          aria-label="刷新文档列表"
+          title="刷新文档列表"
+          disabled={busy || refreshing}
+          onClick={() => void refreshDocs(true)}
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 transition hover:bg-slate-50 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          {refreshing ? <Spinner className="h-3.5 w-3.5" /> : <IconRefresh className="h-3.5 w-3.5" />}
+        </button>
+      </div>
+
+      <div className="mt-1.5 flex items-center gap-1.5">
+        <select
+          data-testid="preset-select"
+          aria-label="格式预设"
+          value={presetId}
+          disabled={busy}
+          onChange={(event) => handleSelectPreset(event.target.value)}
+          className="h-8 min-w-0 flex-1 rounded-md border border-slate-200 bg-slate-50/70 px-2 text-[11.5px] text-slate-700 outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/15 disabled:opacity-60"
+        >
+          {presets.length === 0 && <option value="">未发现可用预设</option>}
+          {presets.map((preset) => (
+            <option key={preset.id} value={preset.id}>
+              {preset.name}
+              {preset.builtin ? '' : '（自定义）'}
+            </option>
+          ))}
+        </select>
+        {currentPreset && (
+          <span
+            className={`inline-flex h-6 shrink-0 items-center rounded-md px-1.5 text-[9.5px] font-medium ${
+              currentPreset.builtin ? 'bg-slate-100 text-slate-600' : 'bg-blue-50 text-blue-700'
+            }`}
+          >
+            {currentPreset.builtin ? '内置' : '自定义'}
+          </span>
+        )}
+        <button
+          type="button"
+          data-testid="import-template"
+          disabled={busy}
+          onClick={() => void handleImportTemplate()}
+          title="从 .docx 模板提取并保存自定义预设"
+          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[10.5px] font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {busyAction === 'template' && !extraction ? (
+            <Spinner className="h-3 w-3" />
+          ) : (
+            <IconImport className="h-3.5 w-3.5" />
+          )}
+          导入模板
+        </button>
+      </div>
+    </div>
+  );
+
+  const contextHeader = (
+    <div className="flex items-center gap-1.5 px-2.5 py-2">
+      <button
+        type="button"
+        data-testid="context-back"
+        aria-label={backTitle}
+        title={backTitle}
+        disabled={busy}
+        onClick={handleContextBack}
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        <IconArrowLeft className="h-4 w-4" />
+      </button>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[12px] font-semibold text-slate-800" title={headerDocName}>
+          {headerDocName}
+        </div>
+        <div className="mt-0.5 truncate text-[10px] text-slate-500" title={contextMeta}>
+          {contextMeta}
+        </div>
+      </div>
+      <HeaderIconButton
+        label={onTop ? '取消窗口置顶' : '窗口置顶'}
+        testId="toggle-on-top"
+        active={onTop}
+        onClick={() => void toggleOnTop()}
+      >
+        <IconPin className="h-3.5 w-3.5" />
+      </HeaderIconButton>
+      <HeaderIconButton
+        label={wideMode ? '收起为窄面板 (380px)' : '展开为双栏工作台 (720px)'}
+        testId="toggle-expand"
+        active={wideMode}
+        onClick={() => void toggleExpanded()}
+      >
+        {wideMode ? <IconCollapse className="h-3.5 w-3.5" /> : <IconExpand className="h-3.5 w-3.5" />}
+      </HeaderIconButton>
+    </div>
+  );
+
+  const homeFooter = (
+    <div className="flex items-center justify-center gap-2" data-testid="footer-actions">
+      <button
+        type="button"
+        data-testid="check-btn"
+        disabled={busy || !docKey || !presetId}
+        onClick={() => void handleCheck()}
+        title={
+          !docKey
+            ? '请先打开文档并刷新'
+            : !presetId
+              ? '请先选择格式预设'
+              : '只读检查当前作用范围，不修改文档'
+        }
+        className="inline-flex h-9 min-w-0 flex-1 max-w-[210px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-[12px] font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
+      >
+        {busyAction === 'check' ? (
+          <Spinner className="h-3.5 w-3.5" />
+        ) : (
+          <IconSearch className="h-3.5 w-3.5" />
+        )}
+        {busyAction === 'check' ? '检查中…' : '先检查一下'}
+      </button>
+      <button
+        type="button"
+        data-testid="normalize-btn"
+        disabled={busy || !docKey || !presetId}
+        onClick={() => void startPlan(scope, {}, 'home')}
+        title={
+          !docKey
+            ? '请先打开文档并刷新'
+            : !presetId
+              ? '请先选择格式预设'
+              : `按「${scopeLabel(scope)}」范围生成将改清单`
+        }
+        className="inline-flex h-9 min-w-0 flex-1 max-w-[210px] items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 text-[12px] font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+      >
+        {busyAction === 'plan' ? (
+          <Spinner className="h-3.5 w-3.5" />
+        ) : (
+          <IconWand className="h-3.5 w-3.5" />
+        )}
+        {busyAction === 'plan' ? '生成清单中…' : '一键规范化'}
+      </button>
+    </div>
+  );
+
+  const reportFooter = (
+    <div className="flex items-center gap-2" data-testid="footer-actions">
+      <button
+        type="button"
+        data-testid="report-back"
+        disabled={busy}
+        onClick={handleCloseReport}
+        className="h-9 shrink-0 rounded-lg border border-slate-300 bg-white px-3 text-[11.5px] font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        返回
+      </button>
+      <button
+        type="button"
+        data-testid="report-export"
+        disabled={busy}
+        onClick={() => void handleExportReport()}
+        className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-[11.5px] font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {busyAction === 'export' && <Spinner className="h-3.5 w-3.5" />}
+        {busyAction === 'export' ? '导出中…' : '导出 JSON'}
+      </button>
+      <button
+        type="button"
+        data-testid="report-fix"
+        disabled={busy || !reportSummary || reportSummary.primaryAction === 'none'}
+        onClick={() => {
+          if (report) void startPlan((report.scope as ScopeKey) || scope, overrides, 'report');
+        }}
+        title={
+          reportSummary?.primaryAction === 'none'
+            ? '当前范围没有需要修复的内容'
+            : '进入将改清单预览并确认'
+        }
+        className="ml-auto inline-flex h-9 min-w-0 flex-1 max-w-[240px] items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 text-[11.5px] font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+      >
+        {busyAction === 'plan' && <Spinner className="h-3.5 w-3.5" />}
+        {busyAction === 'plan' ? '生成预览中…' : reportSummary?.primaryLabel ?? '无需修复'}
+      </button>
+    </div>
+  );
+
+  const planFooter = (
+    <div className="flex items-center gap-2" data-testid="footer-actions">
+      <button
+        type="button"
+        data-testid="plan-back"
+        disabled={busy}
+        onClick={() => void handleCancelPlan()}
+        title={planOrigin === 'report' ? '返回检查报告 (Esc)' : '取消并返回任务台 (Esc)'}
+        className="h-9 shrink-0 rounded-lg border border-slate-300 bg-white px-3 text-[11.5px] font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {planOrigin === 'report' ? '返回报告' : '取消'}
+      </button>
+      <button
+        type="button"
+        data-testid="confirm-apply"
+        disabled={busy || nothingToDo}
+        onClick={() => void handleApply()}
+        title={
+          nothingToDo
+            ? '当前范围内没有需要修改的内容'
+            : '备份后应用修改（快捷键 Enter）'
+        }
+        className="ml-auto inline-flex h-9 min-w-0 flex-1 max-w-[310px] items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 text-[11.5px] font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+      >
+        {busyAction === 'apply' && <Spinner className="h-3.5 w-3.5" />}
+        {busyAction === 'apply'
+          ? '正在备份并应用…'
+          : nothingToDo
+            ? '无需修改'
+            : `确认应用（${confirmCount} 项）`}
+        {!busy && !nothingToDo && (
+          <kbd className="ml-0.5 rounded border border-white/25 bg-white/15 px-1 font-mono text-[9.5px] font-normal">
+            ↵
+          </kbd>
+        )}
+      </button>
+    </div>
+  );
+
+  const doneFooter = (
+    <div className="flex items-center justify-center" data-testid="footer-actions">
+      <button
+        type="button"
+        data-testid="done-continue"
+        disabled={busy}
+        onClick={handleContinue}
+        className="inline-flex h-9 w-full max-w-[340px] items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 text-[12px] font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+      >
+        <IconCheck className="h-4 w-4" />
+        完成，继续处理其他文档
+      </button>
+    </div>
+  );
+
+  const footerActions =
+    view === 'plan'
+      ? planFooter
+      : view === 'report'
+        ? reportFooter
+        : view === 'done'
+          ? doneFooter
+          : homeFooter;
+  const showFooterNotice = Boolean(notice) && !error && view !== 'home';
 
   return (
-    <div className="flex h-screen w-screen flex-col bg-slate-50 text-xs text-slate-800">
-      <header className="border-b border-slate-200 bg-white px-3 py-2">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 font-semibold text-slate-800">
-            <span className="inline-block h-3.5 w-1 rounded bg-blue-600" />
-            Word 排版助手
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              className={`rounded border px-1.5 py-0.5 text-[11px] ${
-                onTop
-                  ? 'border-blue-200 bg-blue-50 text-blue-700'
-                  : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
-              }`}
-              onClick={toggleOnTop}
-              title="切换窗口是否始终置顶"
-            >
-              {onTop ? '已置顶' : '置顶'}
-            </button>
-            <button
-              className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-50"
-              onClick={toggleExpanded}
-              title={expanded ? '收起为窄面板' : '展开为大面板'}
-            >
-              {expanded ? '收起' : '展开'}
-            </button>
-          </div>
-        </div>
+    <div
+      className="flex h-screen w-screen flex-col overflow-hidden bg-slate-50 text-xs text-slate-800"
+      data-view={view}
+      data-expanded={wideMode ? 'true' : 'false'}
+    >
+      <header className="flex-none border-b border-slate-200 bg-white">
+        {view === 'home' ? homeHeader : contextHeader}
       </header>
 
-      <main className="flex-1 space-y-3 overflow-y-auto p-3">
-        <section className="rounded-lg border border-slate-200 bg-white p-2.5">
-          <div className="flex items-center justify-between text-[11px] text-slate-500">
-            <span>目标文档（附加已打开的文档）</span>
-            <button
-              className="text-blue-600 hover:underline disabled:text-slate-300"
-              disabled={refreshing}
-              onClick={() => void refreshDocs(true)}
-            >
-              {refreshing ? '扫描中…' : '刷新'}
-            </button>
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {busy && (
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-30 h-0.5 overflow-hidden bg-blue-100">
+            <div className="h-full w-1/3 animate-progress bg-blue-600" />
           </div>
-          <select
-            className="mt-1.5 w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
-            value={docKey}
-            onChange={(e) => handleSelectDoc(e.target.value)}
+        )}
+
+        {view === 'home' && (
+          <main
+            data-testid="content-scroll"
+            className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
           >
-            {docCount === 0 && <option value="">未发现已打开的文档，请先在 Word/WPS 中打开</option>}
-            {docs.map((d) => (
-              <option key={d.key} value={d.key}>
-                {d.name}
-                {d.kind === 'wps' ? '（WPS）' : '（Word）'}
-                {!d.path ? ' · 未保存新文档' : !d.saved ? ' · 有未保存更改' : ''}
-              </option>
-            ))}
-          </select>
-          <DocBadges doc={currentDoc} />
-        </section>
+            <div className={wideMode ? 'mx-auto w-full max-w-[620px]' : ''}>
+              <HomeView
+                ready={ready}
+                docsCount={docs.length}
+                preset={currentPreset}
+                scope={scope}
+                onScopeChange={handleScopeChange}
+                busy={busy}
+                refreshing={refreshing}
+                onRefresh={() => void refreshDocs(true)}
+                notice={notice}
+                onDismissNotice={() => setNotice('')}
+                onOpenBatch={() => setBatchOpen(true)}
+              />
+            </div>
+          </main>
+        )}
 
-        <section className="rounded-lg border border-slate-200 bg-white p-2.5">
-          <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-500">
-            <span>格式预设</span>
-            <button
-              className="text-blue-600 hover:underline disabled:text-slate-300"
-              disabled={busy}
-              onClick={() => void handleImportTemplate()}
-            >
-              {busyAction === 'template' && !extraction ? '处理中…' : '导入模板…'}
-            </button>
-          </div>
-          <select
-            className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
-            value={presetId}
-            onChange={(e) => handleSelectPreset(e.target.value)}
-            disabled={busy}
+        {view === 'report' && report && (
+          <main
+            data-testid="content-scroll"
+            className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
           >
-            {presets.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-                {p.builtin ? '' : '（自定义）'}
-              </option>
-            ))}
-          </select>
-
-          <div className="mt-2.5 space-y-2">
-            <div className="flex gap-2">
-              <button
-                className="flex-1 rounded-md bg-blue-600 px-3 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
-                disabled={busy || !docKey}
-                onClick={() => void startPlan('all')}
-              >
-                {busyAction === 'plan' ? '生成清单中…' : '一键规范化'}
-              </button>
-              <div className="relative" ref={menuRef}>
-                <button
-                  className="rounded-md border border-blue-200 bg-blue-50 px-2.5 py-2 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
-                  disabled={busy || !docKey}
-                  onClick={() => setMenuOpen((v) => !v)}
-                >
-                  只做某项 ▾
-                </button>
-                {menuOpen && (
-                  <div className="absolute right-0 z-20 mt-1 w-56 rounded-lg border border-slate-200 bg-white p-1 shadow-lg">
-                    {singleScopes.map((s) => (
-                      <button
-                        key={s.value}
-                        className="w-full rounded px-2 py-1.5 text-left hover:bg-blue-50"
-                        onClick={() => void startPlan(s.value)}
-                      >
-                        <div className="font-medium text-slate-800">{s.label}</div>
-                        <div className="text-[11px] text-slate-500">{s.hint}</div>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+            <div className={wideMode ? 'mx-auto w-full max-w-[620px]' : ''}>
+              <ReportView
+                report={report}
+                roles={roles}
+                overrides={overrides}
+                busy={busy}
+                onChangeRole={(paraIndex, role) => void handleReportRoleChange(paraIndex, role)}
+                onResetOverrides={() => void handleResetReportOverrides()}
+              />
             </div>
-
-            <div className="flex gap-2">
-              <button
-                className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                disabled={busy || !docKey}
-                onClick={() => void handleCheck()}
-                title={scope === 'all' ? '只读检查全部格式，不修改文档' : `只读检查「${scopeLabel(scope)}」范围，不修改文档`}
-              >
-                {busyAction === 'check' ? '检查中…' : scope === 'all' ? '检查' : `检查（${scopeLabel(scope)}）`}
-              </button>
-              <button
-                className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                disabled={busy}
-                onClick={() => setBatchOpen(true)}
-                title="批量处理文件夹：规范化输出到 _格式化，或只检查并生成 JSON 报告（不覆盖源文件）"
-              >
-                批量处理文件夹…
-              </button>
-            </div>
-            {scope !== 'all' && (
-              <div className="flex items-center justify-between text-[11px] text-slate-500">
-                <span>当前检查/上次单项范围：{scopeLabel(scope)}</span>
-                <button className="text-blue-600 hover:underline" onClick={() => setScope('all')}>
-                  恢复全部格式
-                </button>
-              </div>
-            )}
-          </div>
-        </section>
-
-        {error && (
-          <div className="selectable rounded-lg border border-red-200 bg-red-50 p-2.5 text-red-700">
-            <div className="flex items-start justify-between gap-2">
-              <span className="leading-relaxed">{error}</span>
-              <button className="shrink-0 text-red-400 hover:text-red-600" onClick={() => setError('')}>
-                ✕
-              </button>
-            </div>
-          </div>
+          </main>
         )}
 
-        {notice && (
-          <div className="selectable rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-emerald-700">
-            <div className="flex items-start justify-between gap-2">
-              <span className="break-all leading-relaxed">{notice}</span>
-              <button className="shrink-0 text-emerald-400 hover:text-emerald-600" onClick={() => setNotice('')}>
-                ✕
-              </button>
-            </div>
-          </div>
+        {view === 'plan' && plan && (
+          <main className="min-h-0 flex-1 overflow-hidden">
+            <PlanWorkbench
+              key={planSessionId}
+              plan={plan}
+              roles={roles}
+              overrides={overrides}
+              busy={busy}
+              wideMode={wideMode}
+              onChangeRoles={handleChangeRoles}
+              onResetOverrides={handleResetOverrides}
+            />
+          </main>
         )}
 
-        {applyResult && (
-          <div className="selectable rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-emerald-900">
-            <div className="font-semibold">规范化完成</div>
-            <p className="mt-1 leading-relaxed">{applyResult.message}</p>
-            <div className="mt-1.5 text-[11px] text-emerald-700">
-              <div className="font-medium">内存快照备份位置：</div>
-              <div className="mt-0.5 break-all">{applyResult.backup_path}</div>
+        {view === 'done' && applyResult && (
+          <main
+            data-testid="content-scroll"
+            className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+          >
+            <div className={wideMode ? 'mx-auto w-full max-w-[620px]' : ''}>
+              <DoneView result={applyResult} docName={headerDocName} runMeta={runMeta} />
             </div>
-            {applyResult.warnings.length > 0 && (
-              <div className="mt-2 rounded bg-amber-50 p-1.5 text-[11px] text-amber-800">
-                <div className="font-medium">注意事项：</div>
-                {applyResult.warnings.map((w, i) => (
-                  <div key={i}>· {w}</div>
-                ))}
-              </div>
-            )}
-            <button
-              className="mt-2 text-[11px] text-emerald-700 underline"
-              onClick={() => setApplyResult(null)}
+          </main>
+        )}
+      </div>
+
+      <footer className="flex-none border-t border-slate-200 bg-white px-3 pb-2.5 pt-2 shadow-[0_-4px_12px_rgba(15,23,42,0.03)]">
+        <div className="mx-auto w-full max-w-[680px]">
+          {busy && busyLabel && (
+            <div
+              aria-live="polite"
+              className="mb-1.5 flex items-center gap-1.5 text-[10.5px] text-blue-700"
             >
-              收起此结果
-            </button>
+              <Spinner className="h-3 w-3" />
+              <span>{busyLabel}</span>
+            </div>
+          )}
+          {error && <FeedbackStrip tone="error" text={error} onDismiss={() => setError('')} />}
+          {showFooterNotice && (
+            <FeedbackStrip tone="notice" text={notice} onDismiss={() => setNotice('')} />
+          )}
+          {footerActions}
+          <div className="mt-1.5 flex items-center justify-between gap-2 text-[9.5px] leading-4 text-slate-400">
+            <UpdateBar version={version || '0.1.0'} />
+            <span className="shrink-0">修改不自动保存 · 自动快照备份</span>
           </div>
-        )}
-
-        {plan && (
-          <PlanView
-            plan={plan}
-            presetName={planPresetName}
-            roles={roles}
-            busy={busy}
-            onChangeRole={(idx, r) => void handleChangeRole(idx, r)}
-            onConfirm={() => void handleApply()}
-            onCancel={() => {
-              setPlan(null);
-              setOverrides({});
-            }}
-          />
-        )}
-
-        {report && !plan && (
-          <ReportView
-            report={report}
-            busy={busy}
-            onExport={() => void handleExportReport()}
-            onClose={() => setReport(null)}
-            onGoApply={() => void startPlan((report.scope as ScopeKey) || 'all', overrides)}
-          />
-        )}
-
-        {!ready && (
-          <div className="py-8 text-center text-slate-400">正在连接后端桥接与扫描文档…</div>
-        )}
-      </main>
-
-      <footer className="flex items-center justify-between gap-2 border-t border-slate-200 bg-white px-3 py-1.5 text-[11px] text-slate-500">
-        <UpdateBar version={version || '0.1.0'} />
-        <span className="shrink-0">{busy ? '处理中，请稍候…' : '已就绪 · 修改不自动保存'}</span>
+        </div>
       </footer>
 
       {extraction && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-3">
-          <div className="flex max-h-[92vh] w-full max-w-[660px] flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-              <div>
-                <div className="text-sm font-semibold text-slate-800">确认模板提取规则</div>
-                <div className="mt-0.5 text-[11px] text-slate-500" title={extraction.source_file}>
-                  来源：{baseName(extraction.source_file)}
-                </div>
-              </div>
-              <button
-                className="rounded px-2 py-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                onClick={closeModal}
-                disabled={busy}
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="flex-1 space-y-4 overflow-y-auto px-4 py-3">
-              <div>
-                <label className="mb-1 block font-medium text-slate-700">自定义预设名称</label>
-                <input
-                  className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
-                  value={templateName}
-                  onChange={(e) => setTemplateName(e.target.value)}
-                  placeholder="例如：本单位公文模板"
-                />
-              </div>
-
-              <div>
-                <div className="mb-1.5 flex items-center justify-between">
-                  <span className="font-medium text-slate-700">
-                    样式 → 角色映射（{extraction.style_candidates?.length ?? 0} 个段落样式）
-                  </span>
-                  <button
-                    className="text-[11px] text-blue-600 hover:underline"
-                    onClick={() => {
-                      const next: Record<string, string> = {};
-                      for (const c of extraction.style_candidates || []) next[c.style_id] = c.suggested_role || '';
-                      setMapping(next);
-                    }}
-                  >
-                    恢复建议映射
-                  </button>
-                </div>
-                <div className="overflow-hidden rounded border border-slate-200">
-                  {(extraction.style_candidates || []).map((c) => (
-                    <div
-                      key={c.style_id}
-                      className="flex items-center justify-between gap-2 border-b border-slate-100 px-2.5 py-1.5 last:border-b-0 odd:bg-slate-50/60"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate font-medium text-slate-700" title={`${c.name} (${c.style_id})`}>
-                          {c.name}
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                          {c.style_id}
-                          {c.has_format ? '' : ' · 无显式格式'}
-                        </div>
-                      </div>
-                      <select
-                        className="w-32 shrink-0 rounded border border-slate-300 bg-white px-1.5 py-1 text-xs focus:border-blue-500 focus:outline-none"
-                        value={mapping[c.style_id] ?? ''}
-                        onChange={(e) => setMapping((m) => ({ ...m, [c.style_id]: e.target.value }))}
-                      >
-                        <option value="">不映射（沿用基础预设）</option>
-                        {roles
-                          .filter((r) => r.value !== 'skip')
-                          .map((r) => (
-                            <option key={r.value} value={r.value}>
-                              {r.label}
-                            </option>
-                          ))}
-                      </select>
-                    </div>
-                  ))}
-                </div>
-                <p className="mt-1 text-[11px] text-slate-400">
-                  未映射的角色将沿用当前所选基础预设的参数；内置样式只套用内置样式与显式格式，不强行绑定模板本地样式名。
-                </p>
-              </div>
-
-              <div>
-                <div className="mb-1 font-medium text-emerald-700">已提取（{extraction.extracted?.length ?? 0}）</div>
-                <ul className="max-h-32 space-y-0.5 overflow-y-auto rounded border border-emerald-100 bg-emerald-50/50 p-2 text-[11px] text-slate-600">
-                  {(extraction.extracted || []).map((t, i) => (
-                    <li key={i}>· {t}</li>
-                  ))}
-                </ul>
-              </div>
-
-              <div>
-                <div className="mb-1 font-medium text-amber-700">未覆盖 / 沿用默认（{extraction.missing?.length ?? 0}）</div>
-                <ul className="max-h-32 space-y-0.5 overflow-y-auto rounded border border-amber-100 bg-amber-50/50 p-2 text-[11px] text-amber-800">
-                  {(extraction.missing || []).map((t, i) => (
-                    <li key={i}>· {t}</li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3">
-              <button
-                className="rounded-md border border-slate-300 bg-white px-4 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                onClick={closeModal}
-                disabled={busy}
-              >
-                取消
-              </button>
-              <button
-                className="rounded-md bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:bg-slate-300"
-                onClick={() => void handleSaveTemplate()}
-                disabled={busy || !templateName.trim()}
-              >
-                {busyAction === 'template' ? '保存中…' : '保存为自定义预设'}
-              </button>
-            </div>
-          </div>
-        </div>
+        <TemplateModal
+          extraction={extraction}
+          mapping={mapping}
+          templateName={templateName}
+          roles={roles}
+          sourceName={baseName(extraction.source_file)}
+          busy={busy}
+          error={error}
+          onNameChange={setTemplateName}
+          onMappingChange={setMapping}
+          onSave={() => void handleSaveTemplate()}
+          onClose={closeModal}
+        />
       )}
 
       <BatchPanel
@@ -1055,6 +1116,102 @@ export default function App() {
         presets={presets}
         initialPresetId={presetId}
       />
+    </div>
+  );
+}
+
+function HeaderIconButton({
+  label,
+  testId,
+  active = false,
+  disabled = false,
+  onClick,
+  children,
+}: {
+  label: string;
+  testId?: string;
+  active?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onClick}
+      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition disabled:cursor-not-allowed disabled:opacity-40 ${
+        active
+          ? 'border-blue-200 bg-blue-50 text-blue-700'
+          : 'border-transparent text-slate-500 hover:border-slate-200 hover:bg-slate-50 hover:text-slate-700'
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function DocBadges({ doc }: { doc: OpenDoc }) {
+  const kindLabel = doc.kind === 'wps' ? 'WPS' : 'Word';
+  const kindClass =
+    doc.kind === 'wps'
+      ? 'border-orange-200 bg-orange-50 text-orange-700'
+      : 'border-blue-200 bg-blue-50 text-blue-700';
+  const statusLabel = !doc.path ? '未保存' : !doc.saved ? '有改动' : '已保存';
+  const statusClass = !doc.path || !doc.saved
+    ? 'border-amber-200 bg-amber-50 text-amber-700'
+    : 'border-emerald-200 bg-emerald-50 text-emerald-700';
+  return (
+    <div className="flex shrink-0 items-center gap-1">
+      <span
+        className={`inline-flex h-6 items-center rounded-md border px-1.5 text-[9.5px] font-semibold ${kindClass}`}
+      >
+        {kindLabel}
+      </span>
+      <span
+        data-testid="doc-status"
+        className={`inline-flex h-6 items-center rounded-md border px-1.5 text-[9.5px] font-medium ${statusClass}`}
+      >
+        {statusLabel}
+      </span>
+    </div>
+  );
+}
+
+function FeedbackStrip({
+  tone,
+  text,
+  onDismiss,
+}: {
+  tone: 'error' | 'notice';
+  text: string;
+  onDismiss: () => void;
+}) {
+  const toneClass =
+    tone === 'error'
+      ? 'border-red-200 bg-red-50 text-red-700'
+      : 'border-emerald-200 bg-emerald-50 text-emerald-700';
+  const closeClass =
+    tone === 'error'
+      ? 'text-red-400 hover:bg-red-100 hover:text-red-600'
+      : 'text-emerald-500 hover:bg-emerald-100 hover:text-emerald-700';
+  return (
+    <div
+      data-testid={tone === 'error' ? 'feedback-error' : 'feedback-notice'}
+      className={`mb-1.5 flex max-h-[72px] items-start gap-2 overflow-y-auto rounded-md border px-2 py-1.5 text-[11px] leading-relaxed ${toneClass}`}
+    >
+      <span className="selectable min-w-0 flex-1 whitespace-pre-wrap break-words">{text}</span>
+      <button
+        type="button"
+        aria-label="关闭提示"
+        onClick={onDismiss}
+        className={`sticky top-0 shrink-0 rounded p-0.5 transition ${closeClass}`}
+      >
+        <IconX className="h-3.5 w-3.5" />
+      </button>
     </div>
   );
 }

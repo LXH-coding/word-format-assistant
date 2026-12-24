@@ -182,6 +182,18 @@ export default function BatchPanel({ open, onClose, presets, initialPresetId }: 
     };
   }, [batchId]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      handleClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
   if (!open) return null;
 
   const handlePickFolder = async () => {
@@ -273,7 +285,10 @@ export default function BatchPanel({ open, onClose, presets, initialPresetId }: 
   const reportPath = status?.report_path || finalResult?.report_path || '';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-2">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-2"
+      data-testid="batch-panel"
+    >
       <div className="flex max-h-[94vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
           <div>
@@ -299,8 +314,14 @@ export default function BatchPanel({ open, onClose, presets, initialPresetId }: 
               <input
                 className="min-w-0 flex-1 rounded border border-slate-300 bg-slate-50 px-2 py-1.5 text-xs text-slate-700 focus:border-blue-500 focus:outline-none"
                 value={folder}
-                readOnly
-                placeholder="尚未选择文件夹"
+                onChange={(e) => {
+                  setFolder(e.target.value);
+                  setStatus(null);
+                  setCancelRequested(false);
+                  setError('');
+                }}
+                disabled={running}
+                placeholder="粘贴文件夹路径，或点击右侧选择…"
                 title={folder}
               />
               <button

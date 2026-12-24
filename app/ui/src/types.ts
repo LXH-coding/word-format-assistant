@@ -124,6 +124,8 @@ export interface BootstrapData {
 
 export type ScopeKey = 'all' | 'font' | 'paragraph' | 'heading' | 'header_footer' | 'table';
 
+export type BusyAction = '' | 'plan' | 'apply' | 'check' | 'template' | 'export' | 'override';
+
 export const SCOPE_OPTIONS: { value: ScopeKey; label: string; hint: string }[] = [
   { value: 'all', label: '全部格式', hint: '字体、段落、标题层级、页眉页脚与表格' },
   { value: 'font', label: '只做字体', hint: '仅调整中/西文字体、字号与加粗' },
