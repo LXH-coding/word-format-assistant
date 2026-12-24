@@ -194,6 +194,8 @@ class Api:
             with self._action_lock, com_apartment():
                 app, doc = attach(doc_key)
                 plan = compute_plan(doc, preset, scope=scope, overrides=overrides or {}, app=app)
+                app = None
+                doc = None
             return {"ok": True, "plan": plan, "preset_name": preset.get("name", preset_id)}
         except Exception as exc:
             return self._handle_error(exc, "生成将改清单")
@@ -218,6 +220,8 @@ class Api:
                     kind=office_kind(app),
                     app=app,
                 )
+                app = None
+                doc = None
             report.pop("plan", None)
             return {"ok": True, "report": report}
         except Exception as exc:

@@ -420,17 +420,19 @@ def apply_to_open_doc(
                     warnings.append(f"恢复屏幕刷新失败，请切换一下窗口：{exc}")
 
         warnings = list(dict.fromkeys(warnings))
-        total_changed = modified_paras + (modified_tables if scope in ("all", "table") else 0)
         msg = (
             f"已完成{label}：段落调整 {modified_paras} 段"
             + (f"、表格 {modified_tables} 张" if scope in ("all", "table") else "")
             + ("、页眉页脚/页面已处理" if scope in ("all", "header_footer") and modified_hf else "")
             + "。请按 Ctrl+S 保存（Ctrl+Z 可整步撤销）。"
         )
-        return {
+        result = {
             "modified_paras": modified_paras,
             "modified_tables": modified_tables,
             "warnings": warnings,
             "backup_path": str(backup_path),
             "message": msg,
         }
+        app = None
+        doc = None
+        return result

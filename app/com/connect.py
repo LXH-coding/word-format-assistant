@@ -252,18 +252,22 @@ def attach(key: str) -> tuple[Any, Any]:
     except Exception:
         target_norm = ""
 
-    candidates: list[tuple[dict[str, Any], Any, Any]] = []
-    for info, app, doc in _discover():
-        if info["key"] == key:
-            return app, doc
-        if target_norm and os.path.normcase(info["full_name"]) == target_norm:
-            candidates.append((info, app, doc))
-    if hint_hwnd:
-        for info, app, doc in candidates:
-            if info["hwnd"] == hint_hwnd:
+    # WPS 修改文档或切换窗口标题时会短暂重注册 moniker，单次 ROT 扫描可能漏掉目标文档
+    for attempt in range(4):
+        candidates: list[tuple[dict[str, Any], Any, Any]] = []
+        for info, app, doc in _discover():
+            if info["key"] == key:
                 return app, doc
-    if candidates:
-        return candidates[0][1], candidates[0][2]
+            if target_norm and os.path.normcase(info["full_name"]) == target_norm:
+                candidates.append((info, app, doc))
+        if hint_hwnd:
+            for info, app, doc in candidates:
+                if info["hwnd"] == hint_hwnd:
+                    return app, doc
+        if candidates:
+            return candidates[0][1], candidates[0][2]
+        if attempt < 3:
+            time.sleep(0.4)
     raise OfficeError("该文档已关闭或不在 Word/WPS 中打开，请刷新文档列表")
 
 
