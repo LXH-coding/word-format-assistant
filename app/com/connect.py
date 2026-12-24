@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import threading
 import time
 import winreg
 from contextlib import contextmanager
@@ -16,6 +17,7 @@ GA_ROOT = 2
 GW_HWNDNEXT = 2
 
 _user32 = ctypes.windll.user32 if os.name == "nt" else None
+_tls = threading.local()
 
 
 class OfficeError(Exception):
@@ -24,11 +26,16 @@ class OfficeError(Exception):
 
 @contextmanager
 def com_apartment():
-    pythoncom.CoInitialize()
+    depth = getattr(_tls, "depth", 0)
+    if depth == 0:
+        pythoncom.CoInitialize()
+    _tls.depth = depth + 1
     try:
         yield
     finally:
-        pythoncom.CoUninitialize()
+        _tls.depth = depth
+        if depth == 0:
+            pythoncom.CoUninitialize()
 
 
 def _exc_detail(exc: BaseException) -> str:
@@ -133,15 +140,16 @@ def _discover() -> list[tuple[dict[str, Any], Any, Any]]:
         try:
             if not _looks_like_document(doc):
                 return
-            try:
-                app = doc.Application
-            except Exception:
-                pass
-            full_name = str(doc.FullName or doc.Name or "")
-            name = str(doc.Name or full_name)
-            doc_path = str(doc.Path or "")
-            saved = bool(doc.Saved)
-            app_path = str(app.Path or "")
+            full_name = str(retry(lambda: doc.FullName, timeout=5, action="读取文档路径") or "")
+            name = str(retry(lambda: doc.Name, timeout=5, action="读取文档名") or full_name)
+            if not full_name:
+                full_name = name
+            doc_path = str(retry(lambda: doc.Path, timeout=5, action="读取文档目录") or "")
+            saved = bool(retry(lambda: doc.Saved, timeout=5, action="读取保存状态"))
+            real_app = doc.Application
+            if real_app is not None:
+                app = real_app
+            app_path = str(retry(lambda: app.Path, timeout=5, action="读取程序路径") or "")
         except Exception:
             return
         hwnd = _doc_root_hwnd(doc)
@@ -183,7 +191,7 @@ def _discover() -> list[tuple[dict[str, Any], Any, Any]]:
             if not display or display.startswith("!"):
                 continue
             try:
-                unk = rot.GetObject(moniker)
+                unk = retry(lambda m=moniker: rot.GetObject(m), timeout=5, action="绑定 ROT 文档")
                 obj = _as_dispatch(unk)
             except Exception:
                 continue
