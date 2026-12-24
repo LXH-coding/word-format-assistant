@@ -1,0 +1,163 @@
+name: 公文规范（GB/T 9704 风格）
+version: 1
+extends: null
+
+page:
+  paper: A4
+  margin_top_mm: 37
+  margin_bottom_mm: 35
+  margin_left_mm: 28
+  margin_right_mm: 26
+  header_mm: 15
+  footer_mm: 17.5
+
+page_number:
+  format: "{PAGE}"
+  position: right
+  font_en: Times New Roman
+  size_pt: 14
+
+roles:
+  title:
+    font_cn: [方正小标宋简体, 宋体]
+    font_en: Times New Roman
+    size_pt: 22
+    bold: false
+    align: center
+    line_spacing: {type: exact, pt: 33}
+    space_before_pt: 0
+    space_after_pt: 12
+    first_line_chars: 0
+    outline_level: 10
+    style_name: 标题
+  heading1:
+    font_cn: 黑体
+    font_en: Times New Roman
+    size_pt: 16
+    bold: false
+    align: justify
+    outline_level: 1
+    first_line_chars: 2
+    space_before_pt: 0
+    space_after_pt: 0
+    line_spacing: {type: exact, pt: 28.8}
+    style_name: 标题 1
+  heading2:
+    font_cn: [楷体_GB2312, 楷体]
+    font_en: Times New Roman
+    size_pt: 16
+    bold: false
+    align: justify
+    outline_level: 2
+    first_line_chars: 2
+    space_before_pt: 0
+    space_after_pt: 0
+    line_spacing: {type: exact, pt: 28.8}
+    style_name: 标题 2
+  heading3:
+    font_cn: [仿宋_GB2312, 仿宋]
+    font_en: Times New Roman
+    size_pt: 16
+    bold: true
+    align: justify
+    outline_level: 3
+    first_line_chars: 2
+    space_before_pt: 0
+    space_after_pt: 0
+    line_spacing: {type: exact, pt: 28.8}
+    style_name: 标题 3
+  body:
+    font_cn: [仿宋_GB2312, 仿宋]
+    font_en: Times New Roman
+    size_pt: 16
+    bold: false
+    first_line_chars: 2
+    left_chars: 0
+    right_chars: 0
+    align: justify
+    line_spacing: {type: exact, pt: 28.8}
+    space_before_pt: 0
+    space_after_pt: 0
+    outline_level: 10
+    style_name: 正文
+  list_item:
+    font_cn: [仿宋_GB2312, 仿宋]
+    font_en: Times New Roman
+    size_pt: 16
+    bold: false
+    first_line_chars: 2
+    align: justify
+    line_spacing: {type: exact, pt: 28.8}
+  caption_figure:
+    font_cn: 宋体
+    font_en: Times New Roman
+    size_pt: 10.5
+    bold: false
+    align: center
+    first_line_chars: 0
+    space_before_pt: 4
+    space_after_pt: 4
+    style_name: 题注
+  caption_table:
+    font_cn: 宋体
+    font_en: Times New Roman
+    size_pt: 10.5
+    bold: false
+    align: center
+    first_line_chars: 0
+    space_before_pt: 4
+    space_after_pt: 4
+    style_name: 题注
+  table_text:
+    font_cn: 仿宋
+    font_en: Times New Roman
+    size_pt: 12
+    bold: false
+    align: center
+    first_line_chars: 0
+    line_spacing: {type: single}
+  reference_item:
+    font_cn: 仿宋
+    font_en: Times New Roman
+    size_pt: 14
+    hanging_chars: 2
+    line_spacing: {type: exact, pt: 24}
+  date:
+    font_cn: [仿宋_GB2312, 仿宋]
+    font_en: Times New Roman
+    size_pt: 16
+    bold: false
+    align: right
+    first_line_chars: 0
+    right_chars: 2
+    line_spacing: {type: exact, pt: 28.8}
+  attachment:
+    font_cn: [仿宋_GB2312, 仿宋]
+    size_pt: 16
+    align: justify
+    first_line_chars: 2
+    line_spacing: {type: exact, pt: 28.8}
+  signature:
+    font_cn: [仿宋_GB2312, 仿宋]
+    size_pt: 16
+    align: right
+    first_line_chars: 0
+    line_spacing: {type: exact, pt: 28.8}
+  skip: {}
+
+table:
+  style: grid
+  top_pt: 1.5
+  bottom_pt: 1.5
+  header_line_pt: 0.75
+  header_rows: 1
+  align: center
+  width: window
+  cell_vertical_align: center
+  repeat_header: true
+  caption_position: above
+  move_caption: false
+
+figure:
+  centered: true
+  keep_with_caption: true

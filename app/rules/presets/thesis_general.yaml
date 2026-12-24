@@ -1,0 +1,155 @@
+name: 通用论文
+version: 1
+extends: null
+
+page:
+  paper: A4
+  margin_top_mm: 25.4
+  margin_bottom_mm: 25.4
+  margin_left_mm: 30
+  margin_right_mm: 25
+  header_mm: 15
+  footer_mm: 17.5
+
+page_number:
+  format: "{PAGE}"
+  position: center
+  font_en: Times New Roman
+  size_pt: 10.5
+
+roles:
+  title:
+    font_cn: 黑体
+    font_en: Times New Roman
+    size_pt: 22
+    bold: true
+    align: center
+    first_line_chars: 0
+    space_before_pt: 12
+    space_after_pt: 18
+    line_spacing: {type: exact, pt: 32}
+    outline_level: 10
+    style_name: 标题
+  heading1:
+    font_cn: 黑体
+    font_en: Times New Roman
+    size_pt: 16
+    bold: true
+    align: left
+    outline_level: 1
+    first_line_chars: 0
+    space_before_pt: 13
+    space_after_pt: 13
+    line_spacing: {type: multiple, value: 1.5}
+    style_name: 标题 1
+  heading2:
+    font_cn: 黑体
+    font_en: Times New Roman
+    size_pt: 14
+    bold: true
+    align: left
+    outline_level: 2
+    first_line_chars: 0
+    space_before_pt: 6.5
+    space_after_pt: 6.5
+    line_spacing: {type: multiple, value: 1.5}
+    style_name: 标题 2
+  heading3:
+    font_cn: 黑体
+    font_en: Times New Roman
+    size_pt: 12
+    bold: true
+    align: left
+    outline_level: 3
+    first_line_chars: 0
+    space_before_pt: 6
+    space_after_pt: 6
+    line_spacing: {type: multiple, value: 1.5}
+    style_name: 标题 3
+  body:
+    font_cn: 宋体
+    font_en: Times New Roman
+    size_pt: 12
+    bold: false
+    first_line_chars: 2
+    left_chars: 0
+    right_chars: 0
+    align: justify
+    line_spacing: {type: multiple, value: 1.5}
+    space_before_pt: 0
+    space_after_pt: 0
+    outline_level: 10
+    style_name: 正文
+  list_item:
+    font_cn: 宋体
+    font_en: Times New Roman
+    size_pt: 12
+    first_line_chars: 2
+    align: justify
+    line_spacing: {type: multiple, value: 1.5}
+  caption_figure:
+    font_cn: 宋体
+    font_en: Times New Roman
+    size_pt: 10.5
+    bold: false
+    align: center
+    first_line_chars: 0
+    space_before_pt: 6
+    space_after_pt: 6
+    style_name: 题注
+  caption_table:
+    font_cn: 宋体
+    font_en: Times New Roman
+    size_pt: 10.5
+    bold: false
+    align: center
+    first_line_chars: 0
+    space_before_pt: 6
+    space_after_pt: 6
+    style_name: 题注
+  table_text:
+    font_cn: 宋体
+    font_en: Times New Roman
+    size_pt: 10.5
+    bold: false
+    align: center
+    first_line_chars: 0
+    line_spacing: {type: single}
+  reference_item:
+    font_cn: 宋体
+    font_en: Times New Roman
+    size_pt: 10.5
+    hanging_chars: 2
+    left_chars: 0
+    align: left
+    line_spacing: {type: exact, pt: 20}
+  date:
+    font_cn: 宋体
+    size_pt: 12
+    align: center
+  attachment:
+    font_cn: 黑体
+    size_pt: 12
+    align: left
+  signature:
+    font_cn: 宋体
+    size_pt: 12
+    align: right
+  skip: {}
+
+table:
+  style: three_line
+  top_pt: 1.5
+  bottom_pt: 1.5
+  header_line_pt: 0.75
+  header_rows: 1
+  align: center
+  width: window
+  cell_vertical_align: center
+  repeat_header: true
+  caption_position: above
+  move_caption: false
+
+figure:
+  centered: true
+  keep_with_caption: true
