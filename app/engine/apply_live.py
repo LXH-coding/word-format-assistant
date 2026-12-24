@@ -1,0 +1,436 @@
+from __future__ import annotations
+
+from typing import Any
+
+from app.com.connect import OfficeError, attach, com_apartment, retry
+from app.com.doc import ALIGN_TO_WD, is_in_table, resolve_style
+from app.com.undo import UndoGroup
+from app.engine.plan import compute_plan, verify_fingerprints
+from app.engine.snapshot import save_snapshot
+from app.rules.spec import get_installed_fonts, resolve_fonts
+
+SCOPE_LABELS = {
+    "all": "一键规范化",
+    "font": "字体规范化",
+    "paragraph": "段落规范化",
+    "heading": "标题层级规范化",
+    "header_footer": "页眉页脚规范化",
+    "table": "表格规范化",
+}
+
+_PAPER_TO_WD = {"Letter": 1, "A3": 6, "A4": 7}
+
+
+def _line_width_enum(pt: float) -> int:
+    value = float(pt)
+    for threshold, code in ((0.3, 2), (0.55, 4), (0.8, 6), (1.1, 8), (1.6, 12), (2.5, 18)):
+        if value <= threshold:
+            return code
+    return 24
+
+
+def _set_border(borders: Any, border_id: int, line_style: int, width_pt: float | None = None, warnings: list[str] | None = None) -> None:
+    try:
+        b = borders(border_id)
+        b.LineStyle = line_style
+        if line_style != 0 and width_pt is not None:
+            b.LineWidth = _line_width_enum(width_pt)
+            try:
+                b.Color = 0
+            except Exception:
+                pass
+    except Exception as exc:
+        if warnings is not None:
+            warnings.append(f"部分表格边框设置被跳过：{exc}")
+
+
+def _apply_font(rng: Any, target: dict[str, Any], scope: str, warnings: list[str]) -> None:
+    if "font_cn" in target:
+        val = target["font_cn"]
+        try:
+            rng.Font.NameFarEast = val
+        except Exception as exc:
+            warnings.append(f"中文字体「{val}」设置失败：{exc}")
+    if "font_en" in target:
+        val = target["font_en"]
+        try:
+            rng.Font.Name = val
+            try:
+                rng.Font.NameAscii = val
+            except Exception:
+                pass
+        except Exception as exc:
+            warnings.append(f"西文字体「{val}」设置失败：{exc}")
+    if "size_pt" in target:
+        try:
+            rng.Font.Size = float(target["size_pt"])
+        except Exception as exc:
+            warnings.append(f"字号设置失败：{exc}")
+    if "bold" in target:
+        try:
+            rng.Font.Bold = -1 if target["bold"] else 0
+        except Exception as exc:
+            warnings.append(f"加粗设置失败：{exc}")
+
+
+def _apply_para_format(pf: Any, target: dict[str, Any], size_pt: float, warnings: list[str]) -> None:
+    if "align" in target and target["align"] in ALIGN_TO_WD:
+        try:
+            pf.Alignment = ALIGN_TO_WD[target["align"]]
+        except Exception as exc:
+            warnings.append(f"对齐方式设置失败：{exc}")
+    if "line_spacing" in target:
+        ls = target["line_spacing"] or {}
+        try:
+            t = ls.get("type")
+            if t == "exact":
+                pf.LineSpacingRule = 4
+                pf.LineSpacing = float(ls["pt"])
+            elif t == "multiple":
+                pf.LineSpacingRule = 5
+                pf.LineSpacing = float(ls["value"]) * 12.0
+            elif t == "single":
+                pf.LineSpacingRule = 0
+        except Exception as exc:
+            warnings.append(f"行距设置失败：{exc}")
+
+    if "first_line_chars" in target and not ("hanging_chars" in target and target["hanging_chars"]):
+        val = float(target["first_line_chars"])
+        try:
+            pf.CharacterUnitFirstLineIndent = val
+        except Exception:
+            try:
+                pf.FirstLineIndent = val * size_pt
+            except Exception as exc:
+                warnings.append(f"首行缩进设置失败：{exc}")
+
+    if "hanging_chars" in target:
+        val = float(target["hanging_chars"])
+        try:
+            pf.CharacterUnitFirstLineIndent = -val if val else 0.0
+        except Exception:
+            try:
+                pf.FirstLineIndent = -val * size_pt
+            except Exception as exc:
+                warnings.append(f"悬挂缩进设置失败：{exc}")
+
+    for key, char_attr, pt_attr in (
+        ("left_chars", "CharacterUnitLeftIndent", "LeftIndent"),
+        ("right_chars", "CharacterUnitRightIndent", "RightIndent"),
+    ):
+        if key in target:
+            val = float(target[key])
+            try:
+                setattr(pf, char_attr, val)
+            except Exception:
+                try:
+                    setattr(pf, pt_attr, val * size_pt)
+                except Exception as exc:
+                    warnings.append(f"缩进设置失败：{exc}")
+
+    if "space_before_pt" in target:
+        try:
+            pf.SpaceBefore = float(target["space_before_pt"])
+        except Exception:
+            pass
+    if "space_after_pt" in target:
+        try:
+            pf.SpaceAfter = float(target["space_after_pt"])
+        except Exception:
+            pass
+    if "outline_level" in target:
+        try:
+            pf.OutlineLevel = int(target["outline_level"])
+        except Exception:
+            pass
+
+
+def _apply_page_and_header_footer(
+    doc: Any,
+    preset: dict[str, Any],
+    warnings: list[str],
+    include_page_setup: bool = False,
+) -> int:
+    touched = 0
+    page = preset.get("page") or {}
+    margin_map = [
+        ("margin_top_mm", "TopMargin"),
+        ("margin_bottom_mm", "BottomMargin"),
+        ("margin_left_mm", "LeftMargin"),
+        ("margin_right_mm", "RightMargin"),
+        ("header_mm", "HeaderDistance"),
+        ("footer_mm", "FooterDistance"),
+    ]
+    sections = doc.Sections
+    sec_count = int(sections.Count)
+
+    for s in range(1, sec_count + 1):
+        sec = sections(s)
+        if page and include_page_setup:
+            try:
+                ps = sec.PageSetup
+                if "paper" in page and page["paper"] in _PAPER_TO_WD:
+                    try:
+                        ps.PaperSize = _PAPER_TO_WD[page["paper"]]
+                    except Exception:
+                        pass
+                for key, attr in margin_map:
+                    if key in page:
+                        try:
+                            setattr(ps, attr, float(page[key]) * 72.0 / 25.4)
+                        except Exception as exc:
+                            warnings.append(f"页面设置 {attr} 失败：{exc}")
+                touched += 1
+            except Exception as exc:
+                warnings.append(f"第 {s} 节页面设置失败：{exc}")
+
+        header = preset.get("header")
+        if isinstance(header, dict) and header.get("text"):
+            try:
+                h = sec.Headers(1)
+                if s > 1:
+                    try:
+                        h.LinkToPrevious = False
+                    except Exception:
+                        pass
+                rng = h.Range
+                desired = str(header["text"])
+                if str(rng.Text or "").strip() != desired:
+                    rng.Text = desired
+                touched += 1
+            except Exception as exc:
+                warnings.append(f"第 {s} 节页眉设置失败：{exc}")
+
+        pn = preset.get("page_number")
+        if isinstance(pn, dict) and pn:
+            try:
+                footer = sec.Footers(1)
+                if s > 1:
+                    try:
+                        footer.LinkToPrevious = False
+                    except Exception:
+                        pass
+                pos = pn.get("position", "center")
+                align_val = {"left": 0, "center": 1, "right": 2, "outside": 2}.get(pos, 1)
+                try:
+                    footer.Range.ParagraphFormat.Alignment = align_val
+                except Exception:
+                    pass
+
+                has_page = False
+                fields = footer.Range.Fields
+                for i in range(1, int(fields.Count) + 1):
+                    try:
+                        fld = fields(i)
+                        if int(fld.Type) == 33 or "PAGE" in str(fld.Code.Text).upper():
+                            has_page = True
+                            break
+                    except Exception:
+                        continue
+                if not has_page:
+                    fr = footer.Range
+                    try:
+                        if str(fr.Text or "").strip() == "":
+                            fr.Text = ""
+                    except Exception:
+                        pass
+                    fr = footer.Range
+                    fr.Collapse(1)
+                    footer.Range.Fields.Add(fr, 33)
+
+                for i in range(1, int(footer.Range.Fields.Count) + 1):
+                    try:
+                        fld_rng = footer.Range.Fields(i).Result
+                        if pn.get("font_en"):
+                            fld_rng.Font.Name = pn["font_en"]
+                        if pn.get("size_pt"):
+                            fld_rng.Font.Size = float(pn["size_pt"])
+                    except Exception:
+                        continue
+                touched += 1
+            except Exception as exc:
+                warnings.append(f"第 {s} 节页码设置失败：{exc}")
+    return touched
+
+
+def _apply_tables(doc: Any, preset: dict[str, Any], warnings: list[str]) -> int:
+    spec = preset.get("table") or {}
+    if not spec:
+        return 0
+    style_mode = spec.get("style", "none")
+    try:
+        count = int(doc.Tables.Count)
+    except Exception:
+        return 0
+    done = 0
+    for i in range(1, count + 1):
+        try:
+            tbl = retry(lambda idx=i: doc.Tables(idx), timeout=10, action="读取表格")
+        except Exception as exc:
+            warnings.append(f"第 {i} 张表格读取失败：{exc}")
+            continue
+        try:
+            if style_mode == "three_line":
+                for bid in (-1, -2, -3, -4, -5, -6):
+                    _set_border(tbl.Borders, bid, 0, warnings=warnings)
+                _set_border(tbl.Borders, -1, 1, float(spec.get("top_pt", 1.5)), warnings)
+                _set_border(tbl.Borders, -3, 1, float(spec.get("bottom_pt", 1.5)), warnings)
+                header_rows = max(1, int(spec.get("header_rows", 1)))
+                row_count = int(tbl.Rows.Count)
+                for r in range(1, min(header_rows, row_count) + 1):
+                    _set_border(tbl.Rows(r).Borders, -3, 1, float(spec.get("header_line_pt", 0.75)), warnings)
+            elif style_mode == "grid":
+                for bid in (-1, -3):
+                    _set_border(tbl.Borders, bid, 1, float(spec.get("top_pt", 0.5)), warnings)
+                for bid in (-2, -4, -5, -6):
+                    _set_border(tbl.Borders, bid, 1, float(spec.get("header_line_pt", 0.5)), warnings)
+
+            if "repeat_header" in spec and int(tbl.Rows.Count) >= 1:
+                try:
+                    tbl.Rows(1).HeadingFormat = -1 if spec["repeat_header"] else 0
+                except Exception:
+                    pass
+
+            if spec.get("align") == "center":
+                try:
+                    tbl.Rows.Alignment = 1
+                except Exception:
+                    pass
+            elif spec.get("align") in ("left", "justify"):
+                try:
+                    tbl.Rows.Alignment = 0
+                except Exception:
+                    pass
+
+            if spec.get("width") == "window":
+                try:
+                    tbl.AutoFitBehavior(2)
+                except Exception:
+                    pass
+
+            if spec.get("cell_vertical_align") == "center":
+                try:
+                    for row_idx in range(1, int(tbl.Rows.Count) + 1):
+                        row = tbl.Rows(row_idx)
+                        for c in range(1, int(row.Cells.Count) + 1):
+                            try:
+                                row.Cells(c).VerticalAlignment = 1
+                            except Exception:
+                                continue
+                except Exception:
+                    pass
+            done += 1
+        except Exception as exc:
+            warnings.append(f"第 {i} 张表格格式设置部分失败：{exc}")
+    return done
+
+
+def apply_to_open_doc(
+    doc_key: str,
+    preset: dict[str, Any],
+    scope: str = "all",
+    overrides: dict[Any, str] | None = None,
+    plan_result: dict[str, Any] | None = None,
+    doc_name: str = "文档",
+    backup_root=None,
+) -> dict[str, Any]:
+    label = SCOPE_LABELS.get(scope, "格式规范化")
+    with com_apartment():
+        app, doc = attach(doc_key)
+
+        resolved_preset, font_warnings = resolve_fonts(preset, get_installed_fonts(app))
+        if plan_result is None:
+            plan_result = compute_plan(doc, resolved_preset, scope=scope, overrides=overrides, app=app)
+
+        try:
+            backup_path = save_snapshot(doc_key, doc_name=doc_name, backup_root=backup_root)
+        except Exception as exc:
+            raise OfficeError(
+                f"备份失败（{exc}），已中止修改且未改动文档，请先按 Ctrl+S 保存文档后重试"
+            ) from exc
+
+        app, doc = attach(doc_key)
+        verify_fingerprints(doc, plan_result)
+
+        warnings: list[str] = list(dict.fromkeys(list(font_warnings) + list(plan_result.get("font_warnings") or [])))
+        modified_paras = 0
+        modified_tables = 0
+        modified_hf = 0
+
+        old_screen = True
+        try:
+            old_screen = bool(app.ScreenUpdating)
+        except Exception:
+            pass
+
+        with UndoGroup(app, f"Word排版助手：{label}", warnings):
+            try:
+                retry(lambda: setattr(app, "ScreenUpdating", False), action="关闭屏幕刷新")
+            except Exception as exc:
+                warnings.append(f"无法关闭屏幕刷新（不影响格式修改）：{exc}")
+
+            try:
+                role_specs = resolved_preset.get("roles") or {}
+                if scope in ("all", "font", "paragraph", "heading", "table"):
+                    paragraphs = doc.Paragraphs
+                    for item in plan_result.get("items") or []:
+                        target = item.get("target") or {}
+                        role = item.get("role")
+                        if not target or role == "skip":
+                            continue
+                        idx = int(item["para_index"])
+                        try:
+                            para = retry(lambda i=idx: paragraphs(i), action="读取段落")
+                            rng = para.Range
+                            in_table = is_in_table(para)
+
+                            if scope == "all" and not in_table:
+                                style_name = (role_specs.get(role) or {}).get("style_name")
+                                st = resolve_style(doc, role, style_name)
+                                if st is not None:
+                                    try:
+                                        para.Style = st
+                                    except Exception:
+                                        try:
+                                            rng.Style = st
+                                        except Exception:
+                                            pass
+
+                            _apply_font(rng, target, scope, warnings)
+                            _apply_para_format(para.Format, target, float(target.get("size_pt") or 12), warnings)
+                            if item.get("action") == "apply":
+                                modified_paras += 1
+                        except Exception as exc:
+                            warnings.append(f"第 {idx} 段修改失败，已跳过：{exc}")
+
+                if scope in ("all", "header_footer"):
+                    modified_hf = _apply_page_and_header_footer(
+                        doc,
+                        resolved_preset,
+                        warnings,
+                        include_page_setup=(scope == "all"),
+                    )
+
+                if scope in ("all", "table"):
+                    modified_tables = _apply_tables(doc, resolved_preset, warnings)
+            finally:
+                try:
+                    retry(lambda: setattr(app, "ScreenUpdating", True if old_screen is None else old_screen), timeout=5, action="恢复屏幕刷新")
+                except Exception as exc:
+                    warnings.append(f"恢复屏幕刷新失败，请切换一下窗口：{exc}")
+
+        warnings = list(dict.fromkeys(warnings))
+        total_changed = modified_paras + (modified_tables if scope in ("all", "table") else 0)
+        msg = (
+            f"已完成{label}：段落调整 {modified_paras} 段"
+            + (f"、表格 {modified_tables} 张" if scope in ("all", "table") else "")
+            + ("、页眉页脚/页面已处理" if scope in ("all", "header_footer") and modified_hf else "")
+            + "。请按 Ctrl+S 保存（Ctrl+Z 可整步撤销）。"
+        )
+        return {
+            "modified_paras": modified_paras,
+            "modified_tables": modified_tables,
+            "warnings": warnings,
+            "backup_path": str(backup_path),
+            "message": msg,
+        }
