@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { callApi } from './api';
+import BatchPanel from './BatchPanel';
 import type {
   ApplyResult,
   BootstrapData,
@@ -378,6 +379,7 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [batchOpen, setBatchOpen] = useState(false);
 
   const busy = busyAction !== '';
   const menuRef = useRef<HTMLDivElement>(null);
@@ -823,9 +825,10 @@ export default function App() {
                 {busyAction === 'check' ? '检查中…' : scope === 'all' ? '检查' : `检查（${scopeLabel(scope)}）`}
               </button>
               <button
-                className="flex-1 cursor-not-allowed rounded-md border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs text-slate-400"
-                disabled
-                title="批量处理文件夹将在阶段二开放"
+                className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={busy}
+                onClick={() => setBatchOpen(true)}
+                title="批量处理文件夹：规范化输出到 _格式化，或只检查并生成 JSON 报告（不覆盖源文件）"
               >
                 批量处理文件夹…
               </button>
@@ -1044,6 +1047,13 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <BatchPanel
+        open={batchOpen}
+        onClose={() => setBatchOpen(false)}
+        presets={presets}
+        initialPresetId={presetId}
+      />
     </div>
   );
 }
