@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { callApi } from './api';
+import UpdateBar from './UpdateBar';
 import type {
   ApplyResult,
   BootstrapData,
@@ -918,9 +919,9 @@ export default function App() {
         )}
       </main>
 
-      <footer className="flex items-center justify-between border-t border-slate-200 bg-white px-3 py-1.5 text-[11px] text-slate-500">
-        <span>v{version || '0.1.0'}</span>
-        <span>{busy ? '处理中，请稍候…' : '已就绪 · 修改不自动保存'}</span>
+      <footer className="flex items-center justify-between gap-2 border-t border-slate-200 bg-white px-3 py-1.5 text-[11px] text-slate-500">
+        <UpdateBar version={version || '0.1.0'} />
+        <span className="shrink-0">{busy ? '处理中，请稍候…' : '已就绪 · 修改不自动保存'}</span>
       </footer>
 
       {extraction && (

@@ -11,20 +11,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
-from app.com.connect import OfficeError, attach, com_apartment, kind as office_kind, list_open_docs
-from app.engine.apply_live import apply_to_open_doc
-from app.engine.check import check_document, export_report_json
-from app.engine.plan import compute_plan
 from app.paths import ensure_dirs, logs_dir, settings_path
-from app.rules.extract import TemplateExtractError, apply_mapping, extract_template
-from app.rules.spec import (
-    ROLE_LABELS,
-    ROLES,
-    PresetError,
-    list_presets,
-    load_preset,
-    save_custom_preset,
-)
 from app.version import __version__
 
 logger = logging.getLogger("word_format_assistant")
@@ -65,6 +52,7 @@ class OPENFILENAMEW(ctypes.Structure):
 
 def _run_dialog_in_sta(fn) -> Any:
     import pythoncom
+    from app.com.connect import OfficeError
 
     box: list[Any] = []
 
@@ -148,7 +136,12 @@ class Api:
             return 0
 
     def _handle_error(self, exc: Exception, context: str) -> dict[str, Any]:
-        if isinstance(exc, (OfficeError, PresetError, TemplateExtractError, ValueError)):
+        from app.com.connect import OfficeError
+        from app.rules.extract import TemplateExtractError
+        from app.rules.spec import PresetError
+        from app.update.client import UpdateError
+
+        if isinstance(exc, (OfficeError, PresetError, TemplateExtractError, UpdateError, ValueError)):
             msg = str(exc)
             logger.warning("%s: %s", context, msg)
         else:
@@ -158,6 +151,8 @@ class Api:
 
     def get_bootstrap(self) -> dict[str, Any]:
         try:
+            from app.rules.spec import ROLE_LABELS, ROLES, list_presets
+
             settings = load_settings()
             try:
                 docs = list_open_docs_safe()
@@ -176,6 +171,8 @@ class Api:
 
     def list_documents(self) -> dict[str, Any]:
         try:
+            from app.com.connect import com_apartment, list_open_docs
+
             with com_apartment():
                 docs = list_open_docs()
             return {"ok": True, "docs": docs}
@@ -190,6 +187,10 @@ class Api:
         overrides: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         try:
+            from app.com.connect import attach, com_apartment
+            from app.engine.plan import compute_plan
+            from app.rules.spec import load_preset
+
             preset = load_preset(preset_id)
             with self._action_lock, com_apartment():
                 app, doc = attach(doc_key)
@@ -208,6 +209,10 @@ class Api:
         overrides: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         try:
+            from app.com.connect import attach, com_apartment, kind as office_kind
+            from app.engine.check import check_document
+            from app.rules.spec import load_preset
+
             preset = load_preset(preset_id)
             with self._action_lock, com_apartment():
                 app, doc = attach(doc_key)
@@ -237,6 +242,9 @@ class Api:
         doc_name: str = "文档",
     ) -> dict[str, Any]:
         try:
+            from app.engine.apply_live import apply_to_open_doc
+            from app.rules.spec import load_preset
+
             preset = load_preset(preset_id)
             result = apply_to_open_doc(
                 doc_key,
@@ -252,6 +260,8 @@ class Api:
 
     def export_report_dialog(self, report: dict[str, Any]) -> dict[str, Any]:
         try:
+            from app.engine.check import export_report_json
+
             default_name = f"检查报告_{report.get('doc_name') or '文档'}.json"
             default_name = "".join("_" if c in '\\/:*?"<>|' else c for c in default_name)
             path = _open_file_dialog(
@@ -281,6 +291,9 @@ class Api:
 
     def extract_template(self, path: str, base_preset_id: str | None = None) -> dict[str, Any]:
         try:
+            from app.rules.extract import extract_template
+            from app.rules.spec import load_preset
+
             base = load_preset(base_preset_id) if base_preset_id else None
             data = extract_template(path, base_preset=base)
             return {"ok": True, "extraction": data}
@@ -294,6 +307,8 @@ class Api:
         name: str,
     ) -> dict[str, Any]:
         try:
+            from app.rules.extract import apply_mapping
+
             draft = apply_mapping(extraction, mapping or {}, name=name)
             return {"ok": True, "preset": draft}
         except Exception as exc:
@@ -306,6 +321,9 @@ class Api:
         name: str,
     ) -> dict[str, Any]:
         try:
+            from app.rules.extract import apply_mapping
+            from app.rules.spec import list_presets, save_custom_preset
+
             draft = apply_mapping(extraction, mapping or {}, name=name)
             saved = save_custom_preset(draft)
             return {"ok": True, "saved": saved, "presets": list_presets()}
@@ -338,8 +356,66 @@ class Api:
         save_settings(settings)
         return {"ok": True}
 
+    def get_update_state(self) -> dict[str, Any]:
+        try:
+            from app.update.client import get_update_service
+
+            return {"ok": True, "state": get_update_service().snapshot()}
+        except Exception as exc:
+            return self._handle_error(exc, "读取更新状态")
+
+    def check_update(self) -> dict[str, Any]:
+        try:
+            from app.update.client import get_update_service
+
+            state = get_update_service().check(force=True)
+            return {"ok": True, "state": state}
+        except Exception as exc:
+            return self._handle_error(exc, "检查更新")
+
+    def install_update_now(self) -> dict[str, Any]:
+        if not getattr(sys, "frozen", False):
+            return {"ok": False, "error": "源码运行模式不支持自替换安装，请使用打包后的 exe"}
+        try:
+            from app.update.client import get_update_service
+
+            state = get_update_service().install_now()
+            if self._window is not None:
+                timer = threading.Timer(0.35, self._window.destroy)
+                timer.daemon = True
+                timer.start()
+            return {"ok": True, "state": state, "closing": True}
+        except Exception as exc:
+            return self._handle_error(exc, "立即重启安装")
+
+    def install_update_on_exit(self) -> dict[str, Any]:
+        if not getattr(sys, "frozen", False):
+            return {"ok": False, "error": "源码运行模式不支持自替换安装，请使用打包后的 exe"}
+        try:
+            from app.update.client import get_update_service
+
+            state = get_update_service().install_on_exit()
+            return {
+                "ok": True,
+                "state": state,
+                "pending_on_exit": True,
+                "message": "已登记退出时安装，关闭窗口后自动更新",
+            }
+        except Exception as exc:
+            return self._handle_error(exc, "登记退出时安装")
+
+    def dismiss_update(self) -> dict[str, Any]:
+        try:
+            from app.update.client import get_update_service
+
+            return {"ok": True, "state": get_update_service().dismiss_current()}
+        except Exception as exc:
+            return self._handle_error(exc, "忽略更新提示")
+
 
 def list_open_docs_safe() -> list[dict[str, Any]]:
+    from app.com.connect import com_apartment, list_open_docs
+
     with com_apartment():
         return list_open_docs()
 
@@ -367,7 +443,28 @@ def _fallback_html(message: str) -> str:
 
 
 def main() -> int:
+    if "--apply-update" in sys.argv:
+        from app.update.helper import run_apply_update
+
+        return run_apply_update(sys.argv)
+
     _setup_logging()
+    try:
+        from app.update.helper import cleanup_residuals, load_pending_install
+
+        pending = load_pending_install()
+        keep_paths = [pending["new_exe"]] if pending else []
+        frozen = bool(getattr(sys, "frozen", False))
+        install_dir = Path(sys.executable).parent if frozen else None
+        exe_name = Path(sys.executable).name if frozen else None
+        cleanup_residuals(
+            install_dir=install_dir,
+            exe_name=exe_name,
+            keep_paths=keep_paths,
+            current_exe=Path(sys.executable) if frozen else None,
+        )
+    except Exception as exc:
+        logger.warning("启动时清理更新残留失败：%s", exc)
     import webview
 
     settings = load_settings()
@@ -417,8 +514,20 @@ def main() -> int:
             save_settings(data)
         except Exception as exc:
             logger.warning("退出时保存窗口位置失败：%s", exc)
+        try:
+            from app.update.helper import trigger_pending_install
+
+            trigger_pending_install()
+        except Exception as exc:
+            logger.warning("退出时启动更新助手失败：%s", exc)
 
     window.events.closing += on_closing
+    try:
+        from app.update.client import get_update_service
+
+        get_update_service().start_background_check()
+    except Exception as exc:
+        logger.warning("启动后台更新检查失败：%s", exc)
 
     try:
         webview.start(gui="edgechromium", debug=os.environ.get("WFA_DEBUG") == "1")
