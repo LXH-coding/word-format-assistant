@@ -1,0 +1,142 @@
+export interface OpenDoc {
+  key: string;
+  name: string;
+  full_name: string;
+  path: string;
+  saved: boolean;
+  kind: 'wps' | 'word' | string;
+  app_path: string;
+  hwnd: number;
+  z_order: number;
+}
+
+export interface PresetItem {
+  id: string;
+  name: string;
+  builtin: boolean;
+}
+
+export interface RoleOption {
+  value: string;
+  label: string;
+}
+
+export interface PlanItem {
+  para_index: number;
+  text_preview: string;
+  role: string;
+  role_label: string;
+  uncertain: boolean;
+  reason: string;
+  current: Record<string, unknown>;
+  target: Record<string, unknown>;
+  diffs: string[];
+  action: 'apply' | 'skip' | 'already_ok' | string;
+  fingerprint: [number, string];
+}
+
+export interface PlanSummary {
+  para_total: number;
+  to_change: number;
+  already_ok: number;
+  skipped: number;
+  uncertain: number;
+  scope: string;
+  tables_total?: number;
+  tables_to_change?: number;
+}
+
+export interface PlanResult {
+  scope: string;
+  para_count: number;
+  fingerprints: [number, string][];
+  items: PlanItem[];
+  summary: PlanSummary;
+  extra_changes?: string[];
+  font_warnings?: string[];
+}
+
+export interface CheckReport {
+  doc_name: string;
+  kind: string;
+  scope: string;
+  generated_at: string;
+  summary: {
+    para_total: number;
+    noncompliant_paras: number;
+    already_ok: number;
+    uncertain_paras: number;
+    tables_total: number;
+    noncompliant_tables: number;
+  };
+  noncompliant: {
+    para_index: number;
+    role: string;
+    role_label: string;
+    text_preview: string;
+    diffs: string[];
+    uncertain: boolean;
+  }[];
+  uncertain: {
+    para_index: number;
+    role: string;
+    role_label: string;
+    text_preview: string;
+    reason: string;
+  }[];
+  extra_changes: string[];
+  warnings: string[];
+}
+
+export interface StyleCandidate {
+  style_id: string;
+  name: string;
+  suggested_role: string;
+  has_format: boolean;
+}
+
+export interface Extraction {
+  source_file: string;
+  preset_draft: Record<string, unknown> & { name: string };
+  preset_yaml: string;
+  style_candidates: StyleCandidate[];
+  role_specs_by_style: Record<string, Record<string, unknown>>;
+  default_roles: Record<string, Record<string, unknown>>;
+  extracted: string[];
+  missing: string[];
+}
+
+export interface ApplyResult {
+  modified_paras: number;
+  modified_tables: number;
+  warnings: string[];
+  backup_path: string;
+  message: string;
+}
+
+export interface BootstrapData {
+  version: string;
+  presets: PresetItem[];
+  docs: OpenDoc[];
+  settings: Record<string, unknown>;
+  roles: RoleOption[];
+}
+
+export type ScopeKey = 'all' | 'font' | 'paragraph' | 'heading' | 'header_footer' | 'table';
+
+export const SCOPE_OPTIONS: { value: ScopeKey; label: string; hint: string }[] = [
+  { value: 'all', label: '全部格式', hint: '字体、段落、标题层级、页眉页脚与表格' },
+  { value: 'font', label: '只做字体', hint: '仅调整中/西文字体、字号与加粗' },
+  { value: 'paragraph', label: '只做段落', hint: '仅调整对齐、行距、缩进与段间距' },
+  { value: 'heading', label: '标题层级', hint: '仅调整大纲级别（导航窗格层级）' },
+  { value: 'header_footer', label: '页眉页脚', hint: '仅处理页眉文字与页脚页码' },
+  { value: 'table', label: '只做表格', hint: '仅调整表格框线、表头重复与表内文字' },
+];
+
+declare global {
+  interface Window {
+    pywebview?: {
+      api: Record<string, (...args: unknown[]) => Promise<unknown>>;
+    };
+  }
+}
