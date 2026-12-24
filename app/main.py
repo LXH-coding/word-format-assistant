@@ -6,15 +6,17 @@ import logging
 import os
 import sys
 import threading
+import uuid
 from ctypes import wintypes
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
 from app.com.connect import OfficeError, attach, com_apartment, kind as office_kind, list_open_docs
+from app.engine.apply_file import process_batch
 from app.engine.apply_live import apply_to_open_doc
 from app.engine.check import check_document, export_report_json
-from app.engine.plan import compute_plan
+from app.engine.plan import SCOPES, compute_plan
 from app.paths import ensure_dirs, logs_dir, settings_path
 from app.rules.extract import TemplateExtractError, apply_mapping, extract_template
 from app.rules.spec import (
@@ -63,13 +65,26 @@ class OPENFILENAMEW(ctypes.Structure):
     ]
 
 
+class BROWSEINFOW(ctypes.Structure):
+    _fields_ = [
+        ("hwndOwner", wintypes.HWND),
+        ("pidlRoot", ctypes.c_void_p),
+        ("pszDisplayName", wintypes.LPWSTR),
+        ("lpszTitle", wintypes.LPCWSTR),
+        ("ulFlags", wintypes.UINT),
+        ("lpfn", ctypes.c_void_p),
+        ("lParam", wintypes.LPARAM),
+        ("iImage", ctypes.c_int),
+    ]
+
+
 def _run_dialog_in_sta(fn) -> Any:
     import pythoncom
 
     box: list[Any] = []
 
     def target() -> None:
-        pythoncom.CoInitialize()
+        pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED)
         try:
             box.append(fn())
         except Exception as exc:
@@ -106,6 +121,41 @@ def _open_file_dialog(title: str, file_filter: str, owner_hwnd: int = 0, save: b
     return _run_dialog_in_sta(run)
 
 
+def _pick_folder_dialog(title: str, owner_hwnd: int = 0) -> str:
+    def run() -> str:
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        ole32 = ctypes.WinDLL("ole32")
+        browse = shell32.SHBrowseForFolderW
+        browse.argtypes = [ctypes.POINTER(BROWSEINFOW)]
+        browse.restype = ctypes.c_void_p
+        get_path = shell32.SHGetPathFromIDListW
+        get_path.argtypes = [ctypes.c_void_p, wintypes.LPWSTR]
+        get_path.restype = wintypes.BOOL
+        free_pidl = ole32.CoTaskMemFree
+        free_pidl.argtypes = [ctypes.c_void_p]
+        free_pidl.restype = None
+
+        display_name = ctypes.create_unicode_buffer(260)
+        info = BROWSEINFOW()
+        info.hwndOwner = wintypes.HWND(owner_hwnd) if owner_hwnd else None
+        info.pidlRoot = None
+        info.pszDisplayName = ctypes.cast(display_name, wintypes.LPWSTR)
+        info.lpszTitle = title
+        info.ulFlags = 0x00000001 | 0x00000010 | 0x00000040
+        pidl = browse(ctypes.byref(info))
+        if not pidl:
+            return ""
+        try:
+            path_buf = ctypes.create_unicode_buffer(32768)
+            pidl_ptr = ctypes.c_void_p(pidl)
+            ok = get_path(pidl_ptr, ctypes.cast(path_buf, wintypes.LPWSTR))
+            return str(path_buf.value) if ok else ""
+        finally:
+            free_pidl(ctypes.c_void_p(pidl))
+
+    return _run_dialog_in_sta(run)
+
+
 def load_settings() -> dict[str, Any]:
     path = settings_path()
     try:
@@ -137,6 +187,9 @@ class Api:
     def __init__(self) -> None:
         self._window: Any = None
         self._action_lock = threading.Lock()
+        self._batch_lock = threading.Lock()
+        self._batches: dict[str, dict[str, Any]] = {}
+        self._active_write_batch: str | None = None
 
     def bind_window(self, window: Any) -> None:
         self._window = window
@@ -278,6 +331,199 @@ class Api:
             return {"ok": True, "path": path}
         except Exception as exc:
             return self._handle_error(exc, "选择模板文件")
+
+    def pick_folder(self) -> dict[str, Any]:
+        try:
+            path = _pick_folder_dialog("选择要批量处理的文件夹", self._owner_hwnd())
+            return {"ok": True, "path": path}
+        except Exception as exc:
+            return self._handle_error(exc, "选择文件夹")
+
+    def start_batch(
+        self,
+        folder: str,
+        preset_id: str,
+        mode: str = "apply",
+        scope: str = "all",
+    ) -> dict[str, Any]:
+        try:
+            if not isinstance(folder, str) or not folder.strip():
+                raise ValueError("请先选择源文件夹")
+            if mode not in ("apply", "check"):
+                raise ValueError(f"不支持的批处理模式: {mode}")
+            if scope not in SCOPES:
+                raise ValueError(f"不支持的范围: {scope}")
+            src = Path(folder).expanduser().resolve()
+            if not src.is_dir():
+                raise ValueError(f"源文件夹不存在：{src}")
+            preset = load_preset(preset_id)
+            batch_id = uuid.uuid4().hex
+            cancel_event = threading.Event()
+            out_dir = src / "_格式化"
+            record: dict[str, Any] = {
+                "batch_id": batch_id,
+                "status": "running",
+                "mode": mode,
+                "scope": scope,
+                "preset_id": preset_id,
+                "preset_name": str(preset.get("name") or preset_id),
+                "source_dir": str(src),
+                "out_dir": str(out_dir),
+                "processed": 0,
+                "total": 0,
+                "current_file": "",
+                "success": 0,
+                "skipped": 0,
+                "failed": 0,
+                "cancelled": 0,
+                "cancel_requested": False,
+                "report_path": "",
+                "result": None,
+                "error": "",
+            }
+            with self._batch_lock:
+                if mode == "apply" and self._active_write_batch:
+                    active = self._batches.get(self._active_write_batch)
+                    if active and active.get("status") == "running":
+                        return {"ok": False, "error": "已有写批处理正在运行，请等待完成或先取消"}
+                    self._active_write_batch = None
+                self._batches[batch_id] = {**record, "_cancel_event": cancel_event}
+                if mode == "apply":
+                    self._active_write_batch = batch_id
+
+            thread = threading.Thread(
+                target=self._run_batch,
+                args=(batch_id, src, preset, mode, scope, cancel_event),
+                name=f"batch-{batch_id[:8]}",
+                daemon=True,
+            )
+            thread.start()
+            return {
+                "ok": True,
+                "batch_id": batch_id,
+                "status": "running",
+                "source_dir": str(src),
+                "out_dir": str(out_dir),
+            }
+        except Exception as exc:
+            return self._handle_error(exc, "启动批量处理")
+
+    def _run_batch(
+        self,
+        batch_id: str,
+        src: Path,
+        preset: dict[str, Any],
+        mode: str,
+        scope: str,
+        cancel_event: threading.Event,
+    ) -> None:
+        def progress_cb(payload: dict[str, Any]) -> None:
+            with self._batch_lock:
+                record = self._batches.get(batch_id)
+                if record is None:
+                    return
+                record["processed"] = int(payload.get("processed", record["processed"]))
+                record["total"] = int(payload.get("total", record["total"]))
+                record["current_file"] = str(payload.get("current_file") or "")
+                record["success"] = int(payload.get("success", record["success"]))
+                record["skipped"] = int(payload.get("skipped", record["skipped"]))
+                record["failed"] = int(payload.get("failed", record["failed"]))
+                record["cancelled"] = int(payload.get("cancelled", record["cancelled"]))
+
+        try:
+            result = process_batch(
+                src,
+                preset,
+                mode=mode,
+                scope=scope,
+                open_paths=None,
+                cancel_event=cancel_event,
+                progress_cb=progress_cb,
+            )
+            with self._batch_lock:
+                record = self._batches.get(batch_id)
+                if record is not None:
+                    record["status"] = str(result.get("status") or "done")
+                    record["processed"] = int(result.get("processed", 0))
+                    record["total"] = int(result.get("total", 0))
+                    record["success"] = int(result.get("success", 0))
+                    record["skipped"] = int(result.get("skipped", 0))
+                    record["failed"] = int(result.get("failed", 0))
+                    record["cancelled"] = int(result.get("cancelled", 0))
+                    record["report_path"] = str(result.get("report_path") or "")
+                    record["result"] = result
+                    record["current_file"] = ""
+        except Exception as exc:
+            if isinstance(exc, (OfficeError, PresetError, ValueError)):
+                message = str(exc)
+                logger.warning("批量处理失败: %s", message)
+            else:
+                message = f"批处理失败：{exc}"
+                logger.exception("批量处理发生未预期异常")
+            with self._batch_lock:
+                record = self._batches.get(batch_id)
+                if record is not None:
+                    record["status"] = "error"
+                    record["error"] = message
+                    record["current_file"] = ""
+        finally:
+            with self._batch_lock:
+                record = self._batches.get(batch_id)
+                if record is not None:
+                    record["_cancel_event"] = None
+                if self._active_write_batch == batch_id:
+                    self._active_write_batch = None
+
+    def _public_batch(self, record: dict[str, Any]) -> dict[str, Any]:
+        keys = (
+            "batch_id",
+            "status",
+            "mode",
+            "scope",
+            "preset_id",
+            "preset_name",
+            "source_dir",
+            "out_dir",
+            "processed",
+            "total",
+            "current_file",
+            "success",
+            "skipped",
+            "failed",
+            "cancelled",
+            "cancel_requested",
+            "report_path",
+            "result",
+            "error",
+        )
+        return {key: record.get(key) for key in keys}
+
+    def get_batch_status(self, batch_id: str) -> dict[str, Any]:
+        try:
+            with self._batch_lock:
+                record = self._batches.get(batch_id)
+                if record is None:
+                    raise ValueError("找不到批处理任务")
+                data = self._public_batch(record)
+            return {"ok": True, **data}
+        except Exception as exc:
+            return self._handle_error(exc, "查询批处理状态")
+
+    def cancel_batch(self, batch_id: str) -> dict[str, Any]:
+        try:
+            with self._batch_lock:
+                record = self._batches.get(batch_id)
+                if record is None:
+                    raise ValueError("找不到批处理任务")
+                if record.get("status") != "running":
+                    return {"ok": True, "cancelled": False, "status": record.get("status")}
+                record["cancel_requested"] = True
+                cancel_event = record.get("_cancel_event")
+                if cancel_event is not None:
+                    cancel_event.set()
+            return {"ok": True, "cancelled": True, "status": "running"}
+        except Exception as exc:
+            return self._handle_error(exc, "取消批处理")
 
     def extract_template(self, path: str, base_preset_id: str | None = None) -> dict[str, Any]:
         try:
