@@ -39,12 +39,12 @@ def resolve_style(doc: Any, role: str, style_name: str | None = None) -> Any | N
         "正文": "body",
         "题注": "caption_figure",
     }
-    if style_name and builtin_default_names.get(str(style_name)) not in (None, role):
-        try:
-            return retry(lambda: doc.Styles(style_name), timeout=3, action="查找样式")
-        except Exception:
-            pass
-    if style_name and not style_name in ("正文", "标题", "标题 1", "标题 2", "标题 3", "题注"):
+    english_builtin = {"normal", "heading 1", "heading 2", "heading 3", "title", "caption"}
+    is_builtin_name = (
+        style_name in ("正文", "标题", "标题 1", "标题 2", "标题 3", "题注")
+        or (isinstance(style_name, str) and style_name.strip().lower() in english_builtin)
+    )
+    if style_name and not is_builtin_name:
         try:
             return retry(lambda: doc.Styles(style_name), timeout=3, action="查找自定义样式")
         except Exception:
