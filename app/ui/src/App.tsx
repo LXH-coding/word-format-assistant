@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { callApi } from './api';
+import logoUrl from './assets/logo.png';
 import BatchPanel from './BatchPanel';
-import UpdateBar from './UpdateBar';
 import type {
   ApplyResult,
   BootstrapData,
@@ -24,12 +24,9 @@ import {
 import {
   IconArrowLeft,
   IconCheck,
-  IconCollapse,
-  IconExpand,
-  IconImport,
-  IconPin,
   IconRefresh,
   IconSearch,
+  IconSettings,
   IconWand,
   IconX,
   Spinner,
@@ -38,6 +35,7 @@ import DoneView from './components/DoneView';
 import HomeView from './components/HomeView';
 import PlanWorkbench from './components/PlanWorkbench';
 import ReportView from './components/ReportView';
+import SettingsPanel from './components/SettingsPanel';
 import TemplateModal from './components/TemplateModal';
 
 type ViewKey = 'home' | 'report' | 'plan' | 'done';
@@ -66,8 +64,7 @@ export default function App() {
   const [presetId, setPresetId] = useState('');
   const [roles, setRoles] = useState<RoleOption[]>([]);
   const [onTop, setOnTop] = useState(true);
-  const [expanded, setExpanded] = useState(false);
-  const [viewportWide, setViewportWide] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const [scope, setScope] = useState<ScopeKey>('all');
   const [overrides, setOverrides] = useState<Record<string, string>>({});
@@ -90,7 +87,6 @@ export default function App() {
   const [batchOpen, setBatchOpen] = useState(false);
 
   const busy = busyAction !== '';
-  const wideMode = expanded || viewportWide;
   const view: ViewKey = applyResult ? 'done' : plan ? 'plan' : report ? 'report' : 'home';
   const currentDoc = useMemo(() => docs.find((doc) => doc.key === docKey), [docs, docKey]);
   const currentPreset = useMemo(
@@ -104,6 +100,7 @@ export default function App() {
   const pollInFlight = useRef(false);
   const docKeyRef = useRef('');
   const viewRef = useRef<ViewKey>('home');
+  const sidebarBusyRef = useRef(false);
   docKeyRef.current = docKey;
   viewRef.current = view;
 
@@ -138,13 +135,6 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const onResize = () => setViewportWide(window.innerWidth >= 600);
-    setViewportWide(window.innerWidth >= 600);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-
-  useEffect(() => {
     let cancelled = false;
     let timer: number | undefined;
 
@@ -172,9 +162,6 @@ export default function App() {
         const initialKey = data.docs[0]?.key ?? '';
         setDocKey(initialKey);
         docKeyRef.current = initialKey;
-        const initialWide = window.innerWidth > 520;
-        setExpanded(initialWide);
-        setViewportWide(window.innerWidth >= 600);
         setReady(true);
       } catch (err) {
         if (!cancelled) {
@@ -222,6 +209,12 @@ export default function App() {
     setPresetId(id);
     setScope('all');
     resetResultViews();
+    void callApi('save_last_preset', id).catch(() => undefined);
+  };
+
+  const handleSettingsSelectPreset = (id: string) => {
+    if (busy) return;
+    setPresetId(id);
     void callApi('save_last_preset', id).catch(() => undefined);
   };
 
@@ -517,28 +510,29 @@ export default function App() {
     setError('');
   };
 
-  const toggleOnTop = async () => {
-    const next = !onTop;
+  const handleChangeOnTop = async (next: boolean) => {
+    const previous = onTop;
     setOnTop(next);
     try {
       await callApi('set_on_top', next);
     } catch (err) {
-      setOnTop(!next);
+      setOnTop(previous);
       setError(errorMessage(err));
     }
   };
 
-  const toggleExpanded = async () => {
-    const previousExpanded = expanded;
-    const next = !wideMode;
-    setExpanded(next);
-    if (!next) setViewportWide(false);
+  const setSidebarOpenSafe = async (next: boolean) => {
+    if (sidebarBusyRef.current) return;
+    const previous = sidebarOpen;
+    sidebarBusyRef.current = true;
+    setSidebarOpen(next);
     try {
-      await callApi('set_expanded', next);
+      await callApi('set_sidebar_open', next);
     } catch (err) {
-      setExpanded(previousExpanded);
-      setViewportWide(window.innerWidth >= 600);
+      setSidebarOpen(previous);
       setError(errorMessage(err));
+    } finally {
+      sidebarBusyRef.current = false;
     }
   };
 
@@ -615,6 +609,11 @@ export default function App() {
           }
           return;
         }
+        if (sidebarOpen) {
+          event.preventDefault();
+          void setSidebarOpenSafe(false);
+          return;
+        }
         if (busy) return;
         if (view === 'plan') {
           event.preventDefault();
@@ -633,6 +632,7 @@ export default function App() {
         view === 'plan' &&
         !extraction &&
         !batchOpen &&
+        !sidebarOpen &&
         !busy &&
         !inEditable &&
         !inControl &&
@@ -690,29 +690,23 @@ export default function App() {
     <div className="px-3 py-2">
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-blue-600 text-white shadow-sm">
-            <IconWand className="h-3.5 w-3.5" />
-          </span>
+          <img
+            src={logoUrl}
+            alt="Word 排版助手"
+            className="h-6 w-6 shrink-0 rounded-md"
+          />
           <span className="truncate text-[12.5px] font-semibold tracking-tight text-slate-900">
             Word 排版助手
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <HeaderIconButton
-            label={onTop ? '取消窗口置顶' : '窗口置顶'}
-            testId="toggle-on-top"
-            active={onTop}
-            onClick={() => void toggleOnTop()}
+            label={sidebarOpen ? '收起设置' : '打开设置'}
+            testId="settings-toggle"
+            active={sidebarOpen}
+            onClick={() => void setSidebarOpenSafe(!sidebarOpen)}
           >
-            <IconPin className="h-3.5 w-3.5" />
-          </HeaderIconButton>
-          <HeaderIconButton
-            label={wideMode ? '收起为窄面板 (380px)' : '展开为双栏工作台 (720px)'}
-            testId="toggle-expand"
-            active={wideMode}
-            onClick={() => void toggleExpanded()}
-          >
-            {wideMode ? <IconCollapse className="h-3.5 w-3.5" /> : <IconExpand className="h-3.5 w-3.5" />}
+            <IconSettings className="h-3.5 w-3.5" />
           </HeaderIconButton>
         </div>
       </div>
@@ -775,21 +769,6 @@ export default function App() {
             {currentPreset.builtin ? '内置' : '自定义'}
           </span>
         )}
-        <button
-          type="button"
-          data-testid="import-template"
-          disabled={busy}
-          onClick={() => void handleImportTemplate()}
-          title="从 .docx 模板提取并保存自定义预设"
-          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[10.5px] font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {busyAction === 'template' && !extraction ? (
-            <Spinner className="h-3 w-3" />
-          ) : (
-            <IconImport className="h-3.5 w-3.5" />
-          )}
-          导入模板
-        </button>
       </div>
     </div>
   );
@@ -816,20 +795,12 @@ export default function App() {
         </div>
       </div>
       <HeaderIconButton
-        label={onTop ? '取消窗口置顶' : '窗口置顶'}
-        testId="toggle-on-top"
-        active={onTop}
-        onClick={() => void toggleOnTop()}
+        label={sidebarOpen ? '收起设置' : '打开设置'}
+        testId="settings-toggle"
+        active={sidebarOpen}
+        onClick={() => void setSidebarOpenSafe(!sidebarOpen)}
       >
-        <IconPin className="h-3.5 w-3.5" />
-      </HeaderIconButton>
-      <HeaderIconButton
-        label={wideMode ? '收起为窄面板 (380px)' : '展开为双栏工作台 (720px)'}
-        testId="toggle-expand"
-        active={wideMode}
-        onClick={() => void toggleExpanded()}
-      >
-        {wideMode ? <IconCollapse className="h-3.5 w-3.5" /> : <IconExpand className="h-3.5 w-3.5" />}
+        <IconSettings className="h-3.5 w-3.5" />
       </HeaderIconButton>
     </div>
   );
@@ -988,27 +959,43 @@ export default function App() {
 
   return (
     <div
-      className="flex h-screen w-screen flex-col overflow-hidden bg-slate-50 text-xs text-slate-800"
+      className="flex h-screen w-screen flex-row overflow-hidden bg-slate-50 text-xs text-slate-800"
       data-view={view}
-      data-expanded={wideMode ? 'true' : 'false'}
+      data-sidebar-open={sidebarOpen ? 'true' : 'false'}
     >
-      <header className="flex-none border-b border-slate-200 bg-white">
-        {view === 'home' ? homeHeader : contextHeader}
-      </header>
+      {sidebarOpen && (
+        <SettingsPanel
+          onClose={() => void setSidebarOpenSafe(false)}
+          presets={presets}
+          presetId={presetId}
+          onSelectPreset={handleSettingsSelectPreset}
+          onPresetsChange={setPresets}
+          onTop={onTop}
+          onChangeOnTop={handleChangeOnTop}
+          onImportTemplate={() => void handleImportTemplate()}
+          importBusy={busyAction === 'template'}
+          busy={busy}
+          bootstrapVersion={version}
+        />
+      )}
 
-      <div className="relative flex min-h-0 flex-1 flex-col">
-        {busy && (
-          <div className="pointer-events-none absolute inset-x-0 top-0 z-30 h-0.5 overflow-hidden bg-blue-100">
-            <div className="h-full w-1/3 animate-progress bg-blue-600" />
-          </div>
-        )}
+      <div className="flex min-w-0 flex-1 flex-col h-full">
+        <header className="flex-none border-b border-slate-200 bg-white">
+          {view === 'home' ? homeHeader : contextHeader}
+        </header>
 
-        {view === 'home' && (
-          <main
-            data-testid="content-scroll"
-            className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
-          >
-            <div className={wideMode ? 'mx-auto w-full max-w-[620px]' : ''}>
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          {busy && (
+            <div className="pointer-events-none absolute inset-x-0 top-0 z-30 h-0.5 overflow-hidden bg-blue-100">
+              <div className="h-full w-1/3 animate-progress bg-blue-600" />
+            </div>
+          )}
+
+          {view === 'home' && (
+            <main
+              data-testid="content-scroll"
+              className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+            >
               <HomeView
                 ready={ready}
                 docsCount={docs.length}
@@ -1022,16 +1009,14 @@ export default function App() {
                 onDismissNotice={() => setNotice('')}
                 onOpenBatch={() => setBatchOpen(true)}
               />
-            </div>
-          </main>
-        )}
+            </main>
+          )}
 
-        {view === 'report' && report && (
-          <main
-            data-testid="content-scroll"
-            className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
-          >
-            <div className={wideMode ? 'mx-auto w-full max-w-[620px]' : ''}>
+          {view === 'report' && report && (
+            <main
+              data-testid="content-scroll"
+              className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+            >
               <ReportView
                 report={report}
                 roles={roles}
@@ -1040,59 +1025,52 @@ export default function App() {
                 onChangeRole={(paraIndex, role) => void handleReportRoleChange(paraIndex, role)}
                 onResetOverrides={() => void handleResetReportOverrides()}
               />
-            </div>
-          </main>
-        )}
+            </main>
+          )}
 
-        {view === 'plan' && plan && (
-          <main className="min-h-0 flex-1 overflow-hidden">
-            <PlanWorkbench
-              key={planSessionId}
-              plan={plan}
-              roles={roles}
-              overrides={overrides}
-              busy={busy}
-              wideMode={wideMode}
-              onChangeRoles={handleChangeRoles}
-              onResetOverrides={handleResetOverrides}
-            />
-          </main>
-        )}
+          {view === 'plan' && plan && (
+            <main className="min-h-0 flex-1 overflow-hidden">
+              <PlanWorkbench
+                key={planSessionId}
+                plan={plan}
+                roles={roles}
+                overrides={overrides}
+                busy={busy}
+                onChangeRoles={handleChangeRoles}
+                onResetOverrides={handleResetOverrides}
+              />
+            </main>
+          )}
 
-        {view === 'done' && applyResult && (
-          <main
-            data-testid="content-scroll"
-            className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
-          >
-            <div className={wideMode ? 'mx-auto w-full max-w-[620px]' : ''}>
-              <DoneView result={applyResult} docName={headerDocName} runMeta={runMeta} />
-            </div>
-          </main>
-        )}
-      </div>
-
-      <footer className="flex-none border-t border-slate-200 bg-white px-3 pb-2.5 pt-2 shadow-[0_-4px_12px_rgba(15,23,42,0.03)]">
-        <div className="mx-auto w-full max-w-[680px]">
-          {busy && busyLabel && (
-            <div
-              aria-live="polite"
-              className="mb-1.5 flex items-center gap-1.5 text-[10.5px] text-blue-700"
+          {view === 'done' && applyResult && (
+            <main
+              data-testid="content-scroll"
+              className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
             >
-              <Spinner className="h-3 w-3" />
-              <span>{busyLabel}</span>
-            </div>
+              <DoneView result={applyResult} docName={headerDocName} runMeta={runMeta} />
+            </main>
           )}
-          {error && <FeedbackStrip tone="error" text={error} onDismiss={() => setError('')} />}
-          {showFooterNotice && (
-            <FeedbackStrip tone="notice" text={notice} onDismiss={() => setNotice('')} />
-          )}
-          <div className="mb-2 flex items-center justify-between gap-2 text-[9.5px] leading-4 text-slate-400">
-            <UpdateBar version={version || '0.1.0'} />
-            <span className="shrink-0">修改不自动保存 · 自动快照备份</span>
-          </div>
-          {footerActions}
         </div>
-      </footer>
+
+        <footer className="flex-none border-t border-slate-200 bg-white px-3 pb-2.5 pt-2 shadow-[0_-4px_12px_rgba(15,23,42,0.03)]">
+          <div className="mx-auto w-full max-w-[680px]">
+            {busy && busyLabel && (
+              <div
+                aria-live="polite"
+                className="mb-1.5 flex items-center gap-1.5 text-[10.5px] text-blue-700"
+              >
+                <Spinner className="h-3 w-3" />
+                <span>{busyLabel}</span>
+              </div>
+            )}
+            {error && <FeedbackStrip tone="error" text={error} onDismiss={() => setError('')} />}
+            {showFooterNotice && (
+              <FeedbackStrip tone="notice" text={notice} onDismiss={() => setNotice('')} />
+            )}
+            {footerActions}
+          </div>
+        </footer>
+      </div>
 
       {extraction && (
         <TemplateModal
