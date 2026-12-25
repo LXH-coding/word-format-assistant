@@ -13,6 +13,44 @@
   textarea {
     font: inherit;
   }
+
+  ::selection {
+    background: rgba(37, 99, 235, 0.16);
+  }
+}
+
+@layer components {
+  .surface-card {
+    border: 1px solid rgba(228, 228, 231, 0.88);
+    border-radius: 14px;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(24, 24, 27, 0.03);
+  }
+
+  .surface-inset {
+    border-radius: 10px;
+    background: #f6f6f7;
+  }
+
+  .control-field {
+    border: 1px solid #e4e4e7;
+    border-radius: 9px;
+    background: #ffffff;
+    transition:
+      border-color 120ms ease,
+      box-shadow 120ms ease,
+      background-color 120ms ease;
+  }
+
+  .control-field:hover:not(:disabled) {
+    border-color: #d4d4d8;
+  }
+
+  .control-field:focus {
+    border-color: #3b82f6;
+    outline: none;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+  }
 }
 
 html,
@@ -25,7 +63,19 @@ body,
 }
 
 body {
-  font-family: 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
+  font-family:
+    Inter,
+    MiSans,
+    'Plus Jakarta Sans',
+    'PingFang SC',
+    'HarmonyOS Sans SC',
+    'Noto Sans SC',
+    'Microsoft YaHei UI',
+    'Microsoft YaHei',
+    system-ui,
+    sans-serif;
+  font-variant-numeric: tabular-nums lining-nums;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -42,7 +92,7 @@ textarea:focus-visible,
 [role='button']:focus-visible,
 [role='tab']:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px rgba(37, 99, 235, 0.32);
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px rgba(37, 99, 235, 0.28);
 }
 
 @keyframes progress-slide {
@@ -64,14 +114,14 @@ textarea:focus-visible,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: #d4d4d8;
   background-clip: padding-box;
   border: 2px solid transparent;
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: #a1a1aa;
   background-clip: padding-box;
   border: 2px solid transparent;
 }
