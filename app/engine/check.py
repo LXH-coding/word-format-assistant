@@ -64,6 +64,14 @@ def check_document(
 ) -> dict[str, Any]:
     plan_result = compute_plan(doc, preset, scope=scope, overrides=overrides, app=app)
     report = build_check_report(plan_result, doc_name=doc_name, kind=kind)
+    try:
+        from app.engine.thesis_audit import build_thesis_audit
+
+        audit = build_thesis_audit(doc, plan_result, preset)
+        if audit is not None:
+            report["thesis_audit"] = audit
+    except Exception as exc:
+        report.setdefault("warnings", []).append(f"11 类形式审查核对统计失败：{exc}")
     report["plan"] = plan_result
     return report
 

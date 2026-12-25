@@ -603,6 +603,22 @@ def _parse_ppr_element(ppr: etree._Element | None, size_pt: float | None = None)
                     props[key] = round(float(raw) / 20.0, 2)
                 except (TypeError, ValueError):
                     pass
+        for attr, key in (("beforeLines", "space_before_lines"), ("afterLines", "space_after_lines")):
+            raw = spacing.get(W + attr)
+            if raw is not None:
+                try:
+                    val_lines = round(float(raw) / 100.0, 2)
+                    props[key] = val_lines
+                    # OOXML 中 beforeLines/afterLines 优先级高于磅值，避免 before 回读干扰比对
+                    pt_key = "space_before_pt" if attr == "beforeLines" else "space_after_pt"
+                    props.pop(pt_key, None)
+                except (TypeError, ValueError):
+                    pass
+
+    pbb = ppr.find(W + "pageBreakBefore")
+    if pbb is not None:
+        raw_val = (pbb.get(W + "val") or "1").strip().casefold()
+        props["page_break_before"] = raw_val not in ("0", "false", "off", "no")
 
     ind = ppr.find(W + "ind")
     if ind is not None:
@@ -870,13 +886,40 @@ def _read_paragraph_info(
         uniform, value = _values_uniform(values)
         current[key] = value if uniform else None
     current.setdefault("bold", False)
-    return {
+    out = {
         "para_index": para_index,
         "text": _paragraph_text(paragraph),
         "style_name": style_name,
         "in_table": in_table,
         "current": current,
     }
+    # 计算首段标签字符（如「关键词：」）实际生效字号/加粗，用于局部混排幂等判断
+    raw_txt = _paragraph_text(paragraph).lstrip()
+    m = re.match(r"(关键词|关键字|Keywords?|KEYWORDS?\s*)\s*[:：]?", raw_txt)
+    if m:
+        label_len = len(m.group(0))
+        pos = 0
+        first_sizes: list[float] = []
+        first_bolds: list[bool] = []
+        for r in _paragraph_runs(paragraph):
+            t_r = _run_text(r)
+            if not t_r:
+                continue
+            if pos >= label_len:
+                break
+            rpr = r.find(W + "rPr")
+            rp = _parse_rpr_element(rpr) if rpr is not None else {}
+            sz = rp.get("size_pt") or base_font.get("size_pt") or font.get("size_pt")
+            b = rp.get("bold")
+            if b is None:
+                b = base_font.get("bold", False)
+            if sz:
+                first_sizes.append(float(sz))
+            first_bolds.append(bool(b))
+            pos += len(t_r)
+        if first_sizes:
+            out["keyword_label_info"] = {"size_pt": sum(first_sizes) / len(first_sizes), "bold": all(first_bolds), "label_chars": label_len}
+    return out
 
 
 def _collect_document_blocks(
@@ -978,12 +1021,29 @@ def _apply_ppr_target(ppr: etree._Element, target: dict[str, Any], font_size: fl
         spacing = _ensure_child(ppr, "spacing", PPR_ORDER)
         if "space_before_pt" in target:
             _set_spacing(spacing, "before", float(target["space_before_pt"]))
-            spacing.attrib.pop(W + "beforeLines", None)
+            if "space_before_lines" not in target:
+                spacing.attrib.pop(W + "beforeLines", None)
             spacing.attrib.pop(W + "beforeAutospacing", None)
         if "space_after_pt" in target:
             _set_spacing(spacing, "after", float(target["space_after_pt"]))
-            spacing.attrib.pop(W + "afterLines", None)
+            if "space_after_lines" not in target:
+                spacing.attrib.pop(W + "afterLines", None)
             spacing.attrib.pop(W + "afterAutospacing", None)
+
+    for line_key, line_attr, pt_attr in (
+        ("space_before_lines", "beforeLines", "before"),
+        ("space_after_lines", "afterLines", "after"),
+    ):
+        if line_key in target:
+            spacing = _ensure_child(ppr, "spacing", PPR_ORDER)
+            lv = float(target[line_key])
+            spacing.set(W + line_attr, str(int(round(lv * 100.0))))
+            spacing.set(W + pt_attr, str(int(round(lv * 12.0 * 20.0))))
+            spacing.attrib.pop(W + ("beforeAutospacing" if line_key == "space_before_lines" else "afterAutospacing"), None)
+
+    if "page_break_before" in target:
+        pbb = _ensure_child(ppr, "pageBreakBefore", PPR_ORDER)
+        pbb.set(W + "val", "1" if target["page_break_before"] else "0")
 
     if any(key in target for key in ("first_line_chars", "hanging_chars", "left_chars", "right_chars")):
         ind = _ensure_child(ppr, "ind", PPR_ORDER)
@@ -1031,9 +1091,48 @@ def _apply_paragraph_target(
             _apply_run_font(run, target)
         if target.get("font_cn") or target.get("font_en") or "size_pt" in target or "bold" in target:
             _apply_font_to_rpr(_ensure_child(ppr, "rPr", PPR_ORDER), target)
-    if any(key in target for key in ("align", "line_spacing", "space_before_pt", "space_after_pt", "first_line_chars", "hanging_chars", "left_chars", "right_chars", "outline_level")):
+    if any(key in target for key in ("align", "line_spacing", "space_before_pt", "space_after_pt", "space_before_lines", "space_after_lines", "page_break_before", "first_line_chars", "hanging_chars", "left_chars", "right_chars", "outline_level")):
         _apply_ppr_target(ppr, target, font_size)
     return True
+
+
+def _apply_keyword_runs(paragraph: etree._Element, spans: dict[str, Any], label_chars: int) -> None:
+    label_spec = spans.get("label") or {}
+    body_spec = spans.get("body") or {}
+    pos = 0
+    for run in _paragraph_runs(paragraph):
+        txt = _run_text(run)
+        if not txt:
+            continue
+        # 若 run 跨界且纯文本 run，直接按字符切分为 label/body 两个 run 保证混排准确
+        r_start, r_end = pos, pos + len(txt)
+        pos = r_end
+        if label_chars <= r_start:
+            _apply_run_font(run, body_spec)
+        elif r_end <= label_chars:
+            _apply_run_font(run, label_spec)
+        elif run.find(W + "drawing") is None and run.find(W + "pict") is None:
+            before = txt[: label_chars - r_start]
+            after = txt[label_chars - r_start :]
+            parent = run.getparent()
+            if parent is not None:
+                idx = parent.index(run)
+                import copy as _copy
+                r1 = _copy.deepcopy(run)
+                for t_el in r1.findall(W + "t"):
+                    r1.remove(t_el)
+                t1 = etree.SubElement(r1, W + "t")
+                t1.text = before
+                r2 = _copy.deepcopy(run)
+                for t_el in r2.findall(W + "t"):
+                    r2.remove(t_el)
+                t2 = etree.SubElement(r2, W + "t")
+                t2.text = after
+                parent.remove(run)
+                parent.insert(idx, r1)
+                parent.insert(idx + 1, r2)
+                _apply_run_font(r1, label_spec)
+                _apply_run_font(r2, body_spec)
 
 
 def _border_value_absent(border: etree._Element | None) -> bool:
@@ -1120,6 +1219,20 @@ def _table_issues(table: etree._Element, spec: dict[str, Any]) -> list[str]:
                     issues.append(f"{label}缺失或宽度不符")
 
     rows = _direct_rows(table)
+    if spec.get("row_height_min_mm"):
+        expected_twips = int(round(float(spec["row_height_min_mm"]) * 1440.0 / 25.4))
+        for row in rows:
+            trpr = row.find(W + "trPr")
+            trh = trpr.find(W + "trHeight") if trpr is not None else None
+            val = trh.get(W + "val") if trh is not None else None
+            rule = trh.get(W + "hRule") if trh is not None else None
+            try:
+                if val is None or abs(int(val) - expected_twips) > 8 or rule not in ("atLeast", None):
+                    issues.append("表格行高未设为最小值")
+                    break
+            except (TypeError, ValueError):
+                issues.append("表格行高未设为最小值")
+                break
     if "repeat_header" in spec:
         header_rows = max(1, int(spec.get("header_rows", 1)))
         repeat = bool(spec.get("repeat_header"))
@@ -1251,6 +1364,14 @@ def _apply_table_format(table: etree._Element, spec: dict[str, Any]) -> bool:
                 valign = _ensure_child(tcpr, "vAlign", TCPR_ORDER)
                 valign.set(W + "val", vertical)
                 changed = True
+    if spec.get("row_height_min_mm"):
+        twips = int(round(float(spec["row_height_min_mm"]) * 1440.0 / 25.4))
+        for row in rows:
+            trpr = _ensure_trpr(row)
+            trh = _ensure_child(trpr, "trHeight", TRPR_ORDER)
+            trh.set(W + "val", str(twips))
+            trh.set(W + "hRule", "atLeast")
+            changed = True
     return changed
 
 
@@ -1776,6 +1897,28 @@ def _apply_headers_footers(
             _apply_header_part(root, header)
             pkg.set_part(part, _xml_bytes(root))
             touched += 1
+    elif isinstance(header, dict) and (header.get("font_cn") or header.get("size_pt")):
+        # 仅规范已有非空页眉的字体/对齐，不强行覆盖学校名称
+        for part in sorted(n for n in pkg.name_set if n.startswith("word/header") and n.endswith(".xml")):
+            existing = _read_xml_part(pkg, part)
+            if existing is None:
+                continue
+            root = _hf_xml_root("hdr", existing)
+            text_target = {k: header[k] for k in ("font_cn", "font_en", "size_pt", "bold") if k in header}
+            touched_part = False
+            for p_el in root.findall(".//" + W + "p"):
+                runs = _paragraph_runs(p_el)
+                if not "".join(_run_text(r) for r in runs).strip():
+                    continue
+                if header.get("align"):
+                    _set_paragraph_alignment(p_el, str(header["align"]))
+                for r in runs:
+                    _apply_run_font(r, text_target)
+                touched_part = True
+            if touched_part:
+                pkg.set_part(part, _xml_bytes(root))
+                touched += 1
+                document_dirty = True
 
     page_number = preset.get("page_number")
     if isinstance(page_number, dict) and page_number:
@@ -1953,6 +2096,12 @@ def _process_apply_file(
                     or 12.0
                 )
                 _apply_paragraph_target(paragraph, item_target, style_id, float(size_pt))
+                kw_cfg = item.get("keyword_spans")
+                if kw_cfg and scope in ("all", "font"):
+                    try:
+                        _apply_keyword_runs(paragraph, kw_cfg["spans"], int(kw_cfg.get("label_chars") or 0))
+                    except Exception:
+                        pass
                 document_dirty = True
                 if item.get("action") == "apply":
                     modified_paras += 1

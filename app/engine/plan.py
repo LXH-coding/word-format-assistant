@@ -28,6 +28,9 @@ PARA_KEYS = (
     "hanging_chars",
     "space_before_pt",
     "space_after_pt",
+    "space_before_lines",
+    "space_after_lines",
+    "page_break_before",
 )
 HEADING_ROLES = {"title", "heading1", "heading2", "heading3"}
 
@@ -44,6 +47,9 @@ FIELD_LABELS = {
     "hanging_chars": "悬挂缩进(字符)",
     "space_before_pt": "段前(pt)",
     "space_after_pt": "段后(pt)",
+    "space_before_lines": "段前(行)",
+    "space_after_lines": "段后(行)",
+    "page_break_before": "段前分页",
     "outline_level": "大纲级别",
 }
 
@@ -51,7 +57,13 @@ ALIGN_LABELS = {"left": "左对齐", "center": "居中", "right": "右对齐", "
 
 
 def _pick_keys(spec: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
-    return {k: spec[k] for k in keys if k in spec}
+    out = {k: spec[k] for k in keys if k in spec}
+    # 行单位段距优先于磅值，避免同时对比 beforeLines 与 beforePt 造成读数口径不一致
+    if "space_before_lines" in out:
+        out.pop("space_before_pt", None)
+    if "space_after_lines" in out:
+        out.pop("space_after_pt", None)
+    return out
 
 
 def target_for_scope(role: str, role_spec: dict[str, Any], scope: str, in_table: bool = False) -> dict[str, Any]:
@@ -76,6 +88,43 @@ def target_for_scope(role: str, role_spec: dict[str, Any], scope: str, in_table:
     if in_table:
         return _pick_keys(role_spec, FONT_KEYS + PARA_KEYS)
     return _pick_keys(role_spec, FONT_KEYS + PARA_KEYS + ("outline_level",))
+
+
+def has_keyword_style(target: dict[str, Any], role_spec: dict[str, Any]) -> bool:
+    return "keyword_label_size_pt" in role_spec and target.get("size_pt") is not None
+
+
+def keyword_spans(role_spec: dict[str, Any]) -> dict[str, dict[str, Any]] | None:
+    if "keyword_label_size_pt" not in role_spec:
+        return None
+    label_font: dict[str, Any] = {}
+    body_font: dict[str, Any] = {}
+    for k in FONT_KEYS:
+        if k in role_spec:
+            body_font[k] = role_spec[k]
+    label_font["font_cn"] = role_spec.get("keyword_label_font_cn", body_font.get("font_cn", "宋体"))
+    label_font["font_en"] = role_spec.get("keyword_label_font_en", body_font.get("font_en", "Times New Roman"))
+    label_font["size_pt"] = role_spec["keyword_label_size_pt"]
+    if "keyword_label_bold" in role_spec:
+        label_font["bold"] = role_spec["keyword_label_bold"]
+    body_font["font_cn"] = role_spec.get("keyword_body_font_cn", body_font.get("font_cn", "宋体"))
+    body_font["font_en"] = role_spec.get("keyword_body_font_en", body_font.get("font_en", "Times New Roman"))
+    if "keyword_body_size_pt" in role_spec:
+        body_font["size_pt"] = role_spec["keyword_body_size_pt"]
+    if "keyword_body_bold" in role_spec:
+        body_font["bold"] = role_spec["keyword_body_bold"]
+    return {"label": label_font, "body": body_font}
+
+
+def kw_check_needed(info: dict[str, Any], spans: dict[str, Any], label_chars: int, text: str) -> bool:
+    label_spec = spans.get("label") or {}
+    ki = info.get("keyword_label_info")
+    if isinstance(ki, dict) and ki.get("size_pt") is not None:
+        target_sz = float(label_spec.get("size_pt", 14))
+        sz_ok = abs(float(ki["size_pt"]) - target_sz) <= 0.2
+        bold_ok = bool(ki.get("bold")) == bool(label_spec.get("bold", True))
+        return not (sz_ok and bold_ok)
+    return True
 
 
 def _num_eq(a: Any, b: Any, tol: float = 0.15) -> bool:
@@ -103,6 +152,10 @@ def values_equal(key: str, current: Any, target: Any) -> bool:
         return True
     if key in ("size_pt", "space_before_pt", "space_after_pt"):
         return _num_eq(current, target, 0.15)
+    if key in ("space_before_lines", "space_after_lines"):
+        return _num_eq(current, target, 0.03)
+    if key == "page_break_before":
+        return bool(current) == bool(target)
     if key in ("first_line_chars", "left_chars", "right_chars", "hanging_chars"):
         return _num_eq(current, target, 0.05)
     if key == "bold":
@@ -129,6 +182,8 @@ def _fmt_value(key: str, value: Any) -> str:
         return "单倍行距"
     if key == "outline_level":
         return "正文文本" if int(value) == 10 else f"{int(value)} 级"
+    if key == "page_break_before":
+        return "开启" if value else "关闭"
     return str(value)
 
 
@@ -173,6 +228,8 @@ def build_plan_items(
     for info, guess in zip(infos, guesses):
         idx = int(info["para_index"])
         in_table = bool(info.get("in_table"))
+        raw_text = info.get("text") or ""
+        is_row_end_marker = in_table and not raw_text.replace("\r", "").replace("\x07", "").strip()
         uncertain = bool(guess["uncertain"])
         reason = guess["reason"]
         if in_table:
@@ -191,6 +248,8 @@ def build_plan_items(
         if not isinstance(role_spec, dict):
             role_spec = {}
         target = target_for_scope(role, role_spec, scope, in_table=in_table)
+        if is_row_end_marker:
+            target = {}
 
         if not target:
             action = "skip"
@@ -199,7 +258,17 @@ def build_plan_items(
             diffs = diff_states(info.get("current") or {}, target)
             action = "apply" if diffs else "already_ok"
 
+        spans = keyword_spans(role_spec) if target and scope in ("all", "font") and not in_table else None
+        kw_label_len = 0
         text = info.get("text") or ""
+        if spans:
+            m = re.match(r"^\s*(关键词|关键字|Keywords?|KEYWORDS?\s*:?)\s*[:：]?", text)
+            kw_label_len = len(m.group(0)) if m else (5 if role == "keywords_en" else 3)
+            target = {k: v for k, v in target.items() if k not in ("size_pt", "bold")}
+            diffs = diff_states(info.get("current") or {}, target)
+            if kw_check_needed(info, spans, kw_label_len, text):
+                diffs.append("关键词标签与词内容分段字号/加粗局部规范化")
+            action = "apply" if diffs else "already_ok"
         item = {
             "para_index": idx,
             "text_preview": text[:40],
@@ -213,6 +282,8 @@ def build_plan_items(
             "action": action,
             "fingerprint": [idx, text[:20]],
         }
+        if spans:
+            item["keyword_spans"] = {"spans": spans, "label_chars": kw_label_len}
         items.append(item)
         summary[{"apply": "to_change", "already_ok": "already_ok", "skip": "skipped"}[action]] += 1
         if uncertain:
@@ -239,6 +310,12 @@ def _table_needs_change(tbl: Any, table_spec: dict[str, Any]) -> bool:
             return True
         if style == "three_line" and int(tbl.Borders(-6).LineStyle) != 0:
             return True
+        if table_spec.get("row_height_min_mm"):
+            target_pt = float(table_spec["row_height_min_mm"]) * 72.0 / 25.4
+            for r in range(1, min(int(tbl.Rows.Count), 5) + 1):
+                row = tbl.Rows(r)
+                if abs(float(row.Height) - target_pt) > 1.5 or int(row.HeightRule) not in (0, 1):
+                    return True
         return False
     except Exception:
         return False

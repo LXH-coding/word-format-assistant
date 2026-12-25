@@ -13,13 +13,22 @@ from app.paths import custom_presets_dir
 
 ROLES = [
     "title",
+    "cover_cn_info",
+    "cover_en_title",
+    "cover_en_info",
     "heading1",
     "heading2",
     "heading3",
     "body",
+    "abstract_cn_body",
+    "abstract_en_body",
+    "keywords_cn",
+    "keywords_en",
+    "toc_item",
     "list_item",
     "caption_figure",
     "caption_table",
+    "source_note",
     "table_text",
     "reference_item",
     "date",
@@ -30,13 +39,22 @@ ROLES = [
 
 ROLE_LABELS = {
     "title": "标题",
+    "cover_cn_info": "封面学位信息",
+    "cover_en_title": "英文题目",
+    "cover_en_info": "封面英文信息",
     "heading1": "一级标题",
     "heading2": "二级标题",
     "heading3": "三级标题",
     "body": "正文",
+    "abstract_cn_body": "中文摘要正文",
+    "abstract_en_body": "英文摘要正文",
+    "keywords_cn": "中文关键词",
+    "keywords_en": "英文关键词",
+    "toc_item": "目录条目",
     "list_item": "列表项",
     "caption_figure": "图题",
     "caption_table": "表题",
+    "source_note": "图表来源/注释",
     "table_text": "表格文字",
     "reference_item": "参考文献项",
     "date": "成文日期",
@@ -124,6 +142,11 @@ def _validate_role_spec(field: str, spec: Any, errors: list[str]) -> None:
     for key in ("space_before_pt", "space_after_pt"):
         if key in spec:
             _check_num(errors, f"{field}.{key}", spec[key])
+    for key in ("space_before_lines", "space_after_lines"):
+        if key in spec:
+            _check_num(errors, f"{field}.{key}", spec[key])
+    if "page_break_before" in spec and not isinstance(spec["page_break_before"], bool):
+        errors.append(f"{field}.page_break_before: 必须是 true 或 false")
     for key in ("first_line_chars", "left_chars", "right_chars", "hanging_chars"):
         if key in spec and not _is_num(spec[key]):
             errors.append(f"{field}.{key}: 不是数字（当前为 {spec[key]!r}）")
@@ -209,6 +232,8 @@ def validate_preset(data: Any) -> dict[str, Any]:
                     _check_num(errors, f"table.{key}", table[key])
             if "header_rows" in table:
                 _check_num(errors, "table.header_rows", table["header_rows"], integer=True)
+            if "row_height_min_mm" in table:
+                _check_num(errors, "table.row_height_min_mm", table["row_height_min_mm"])
             if "align" in table and table["align"] not in ALIGN_VALUES:
                 errors.append("table.align: 必须是 left / center / right / justify 之一")
             if "repeat_header" in table and not isinstance(table["repeat_header"], bool):

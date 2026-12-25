@@ -129,15 +129,49 @@ def _apply_para_format(pf: Any, target: dict[str, Any], size_pt: float, warnings
                     warnings.append(f"缩进设置失败：{exc}")
 
     if "space_before_pt" in target:
+        if "space_before_lines" not in target:
+            try:
+                pf.LineUnitBefore = 0.0
+            except Exception:
+                pass
         try:
             pf.SpaceBefore = float(target["space_before_pt"])
         except Exception:
             pass
     if "space_after_pt" in target:
+        if "space_after_lines" not in target:
+            try:
+                pf.LineUnitAfter = 0.0
+            except Exception:
+                pass
         try:
             pf.SpaceAfter = float(target["space_after_pt"])
         except Exception:
             pass
+    for line_key, line_attrs, pt_attr in (
+        ("space_before_lines", ("LineUnitBefore", "SpaceBeforeLines"), "SpaceBefore"),
+        ("space_after_lines", ("LineUnitAfter", "SpaceAfterLines"), "SpaceAfter"),
+    ):
+        if line_key in target:
+            lv = float(target[line_key])
+            applied = False
+            for line_attr in line_attrs:
+                try:
+                    setattr(pf, line_attr, lv)
+                    applied = True
+                    break
+                except Exception:
+                    continue
+            if not applied:
+                try:
+                    setattr(pf, pt_attr, round(12.0 * lv, 2))
+                except Exception:
+                    pass
+    if "page_break_before" in target:
+        try:
+            pf.PageBreakBefore = -1 if target["page_break_before"] else 0
+        except Exception as exc:
+            warnings.append(f"段前分页设置失败：{exc}")
     if "outline_level" in target:
         try:
             pf.OutlineLevel = int(target["outline_level"])
@@ -185,7 +219,7 @@ def _apply_page_and_header_footer(
                 warnings.append(f"第 {s} 节页面设置失败：{exc}")
 
         header = preset.get("header")
-        if isinstance(header, dict) and header.get("text"):
+        if isinstance(header, dict) and (header.get("text") or header.get("font_cn") or header.get("size_pt")):
             try:
                 h = sec.Headers(1)
                 if s > 1:
@@ -194,9 +228,21 @@ def _apply_page_and_header_footer(
                     except Exception:
                         pass
                 rng = h.Range
-                desired = str(header["text"])
-                if str(rng.Text or "").strip() != desired:
-                    rng.Text = desired
+                if header.get("text"):
+                    desired = str(header["text"])
+                    if str(rng.Text or "").strip() != desired:
+                        rng.Text = desired
+                    rng = h.Range
+                font_target = {
+                    k: header[k] for k in ("font_cn", "font_en", "size_pt", "bold") if k in header
+                }
+                if font_target and str(rng.Text or "").strip():
+                    _apply_font(rng, font_target, "header_footer", warnings)
+                if header.get("align") in ("left", "center", "right"):
+                    try:
+                        rng.ParagraphFormat.Alignment = {"left": 0, "center": 1, "right": 2}[header["align"]]
+                    except Exception:
+                        pass
                 touched += 1
             except Exception as exc:
                 warnings.append(f"第 {s} 节页眉设置失败：{exc}")
@@ -307,6 +353,16 @@ def _apply_tables(doc: Any, preset: dict[str, Any], warnings: list[str]) -> int:
                     tbl.AutoFitBehavior(2)
                 except Exception:
                     pass
+            if spec.get("row_height_min_mm"):
+                mm_val = float(spec["row_height_min_mm"])
+                pt_val = mm_val * 72.0 / 25.4
+                for r in range(1, int(tbl.Rows.Count) + 1):
+                    try:
+                        row = tbl.Rows(r)
+                        row.HeightRule = 1  # wdRowHeightAtLeast
+                        row.Height = pt_val
+                    except Exception:
+                        pass
 
             if spec.get("cell_vertical_align") == "center":
                 try:
@@ -376,6 +432,7 @@ def apply_to_open_doc(
 
             try:
                 role_specs = resolved_preset.get("roles") or {}
+                style_cache: dict[tuple[str, Any], Any] = {}
                 if scope in ("all", "font", "paragraph", "heading", "table"):
                     paragraphs = doc.Paragraphs
                     for item in plan_result.get("items") or []:
@@ -391,7 +448,10 @@ def apply_to_open_doc(
 
                             if scope == "all" and not in_table:
                                 style_name = (role_specs.get(role) or {}).get("style_name")
-                                st = resolve_style(doc, role, style_name)
+                                cache_key = (str(role), style_name)
+                                if cache_key not in style_cache:
+                                    style_cache[cache_key] = resolve_style(doc, role, style_name)
+                                st = style_cache[cache_key]
                                 if st is not None:
                                     try:
                                         para.Style = st
@@ -402,6 +462,21 @@ def apply_to_open_doc(
                                             pass
 
                             _apply_font(rng, target, scope, warnings)
+                            kw_cfg = item.get("keyword_spans")
+                            if scope in ("all", "font") and kw_cfg:
+                                try:
+                                    label_n = int(kw_cfg.get("label_chars") or 0)
+                                    label_font = kw_cfg["spans"]["label"]
+                                    body_font = kw_cfg["spans"]["body"]
+                                    para_end = int(rng.End)
+                                    start_pos = int(rng.Start)
+                                    if label_n > 0 and start_pos + label_n <= para_end:
+                                        lr = doc.Range(start_pos, min(start_pos + label_n, para_end - 1))
+                                        _apply_font(lr, label_font, scope, warnings)
+                                        br = doc.Range(min(start_pos + label_n, para_end - 1), max(start_pos + label_n, para_end - 1))
+                                        _apply_font(br, body_font, scope, warnings)
+                                except Exception as exc:
+                                    warnings.append(f"第 {idx} 段关键词局部格式设置失败：{exc}")
                             _apply_para_format(para.Format, target, float(target.get("size_pt") or 12), warnings)
                             if item.get("action") == "apply":
                                 modified_paras += 1

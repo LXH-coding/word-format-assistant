@@ -57,20 +57,6 @@ def resolve_style(doc: Any, role: str, style_name: str | None = None) -> Any | N
             return retry(lambda n=name: doc.Styles(n), timeout=3, action="按名称查找样式")
         except Exception:
             continue
-
-    try:
-        styles = doc.Styles
-        count = int(styles.Count)
-        for index in range(1, count + 1):
-            try:
-                item = styles(index)
-                local = str(item.NameLocal)
-                if local in local_candidates:
-                    return item
-            except Exception:
-                continue
-    except Exception:
-        pass
     return None
 
 
@@ -114,7 +100,10 @@ def read_para_state(para: Any, spec: dict[str, Any] | None = None) -> dict[str, 
     if "font_cn" in spec or not spec:
         safe("font_cn", lambda: str(rng.Font.NameFarEast or rng.Font.Name))
     if "font_en" in spec or not spec:
-        safe("font_en", lambda: str(rng.Font.Name or rng.Font.NameAscii))
+        def read_font_en():
+            name_ascii = rng.Font.NameAscii
+            return str(name_ascii or rng.Font.Name)
+        safe("font_en", read_font_en)
     def read_size():
         value = float(rng.Font.Size)
         return round(value, 2) if 0 < value < 1000 else None
@@ -168,6 +157,30 @@ def read_para_state(para: Any, spec: dict[str, Any] | None = None) -> dict[str, 
         safe("space_before_pt", lambda: round(float(pf.SpaceBefore), 2))
     if "space_after_pt" in spec or not spec:
         safe("space_after_pt", lambda: round(float(pf.SpaceAfter), 2))
+    if "space_before_lines" in spec or not spec:
+        def read_before_lines():
+            for attr in ("LineUnitBefore", "SpaceBeforeLines"):
+                try:
+                    raw = float(getattr(pf, attr))
+                    if abs(raw) < 100000:
+                        return round(raw, 2)
+                except Exception:
+                    pass
+            return round(float(pf.SpaceBefore) / 12.0, 2)
+        safe("space_before_lines", read_before_lines)
+    if "space_after_lines" in spec or not spec:
+        def read_after_lines():
+            for attr in ("LineUnitAfter", "SpaceAfterLines"):
+                try:
+                    raw = float(getattr(pf, attr))
+                    if abs(raw) < 100000:
+                        return round(raw, 2)
+                except Exception:
+                    pass
+            return round(float(pf.SpaceAfter) / 12.0, 2)
+        safe("space_after_lines", read_after_lines)
+    if "page_break_before" in spec or not spec:
+        safe("page_break_before", lambda: bool(pf.PageBreakBefore))
     if "outline_level" in spec or not spec:
         safe("outline_level", lambda: int(pf.OutlineLevel))
     return state
@@ -184,13 +197,30 @@ def collect_para_infos(doc: Any, preset_roles: dict[str, Any]) -> list[dict[str,
     for index in range(1, total + 1):
         para = retry(lambda i=index: paragraphs(i), action="读取段落")
         text = para_text(para)
+        info_item: dict[str, Any] = {
+            "para_index": index,
+            "text": text,
+            "style_name": style_name_of(para),
+            "in_table": is_in_table(para),
+            "current": read_para_state(para, union_spec),
+        }
+        import re as _re
+        m = _re.match(r"\s*(关键词|关键字|Keywords?|KEYWORDS?\s*)\s*[:：]?", text)
+        if m:
+            try:
+                n_chars = len(m.group(0))
+                rng = para.Range
+                sub = rng.Duplicate
+                sub.SetRange(rng.Start, min(int(rng.Start) + n_chars, int(rng.End)))
+                sz_val = float(sub.Font.Size)
+                info_item["keyword_label_info"] = {
+                    "size_pt": round(sz_val, 2) if 0 < sz_val < 1000 else None,
+                    "bold": bool(sub.Font.Bold) if sub.Font.Bold in (-1, 0, 1, True, False) else None,
+                    "label_chars": n_chars,
+                }
+            except Exception:
+                pass
         infos.append(
-            {
-                "para_index": index,
-                "text": text,
-                "style_name": style_name_of(para),
-                "in_table": is_in_table(para),
-                "current": read_para_state(para, union_spec),
-            }
+            info_item
         )
     return infos
