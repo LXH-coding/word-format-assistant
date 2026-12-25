@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -103,7 +104,9 @@ def load_release_inputs(
         if not path.is_file():
             raise PublishError(f"缺少发布产物：{path}（请先运行 build_release.py）")
     if not exe_path.is_file():
-        matches = sorted(release_dir.glob("*.exe"))
+        matches = sorted(
+            path for path in release_dir.glob("*.exe") if "-setup-" not in path.name
+        )
         if len(matches) != 1:
             raise PublishError(f"缺少或无法唯一确定发布 exe：{release_dir / (APP_NAME + '-' + version + '.exe')}")
         exe_path = matches[0]
@@ -204,13 +207,132 @@ def _write_notes_temp(notes: str) -> Path:
     return path
 
 
-def _run_gh(command: list[str]) -> subprocess.CompletedProcess[str]:
+_GH_ATTEMPTS = 3
+_RETRY_DELAYS = (2.0, 5.0)
+
+
+def _retry_delay(attempt: int) -> float:
+    return _RETRY_DELAYS[min(attempt - 1, len(_RETRY_DELAYS) - 1)]
+
+
+def _run_gh_once(command: list[str]) -> subprocess.CompletedProcess[str]:
     log(">> " + _format_command(command))
-    result = subprocess.run(command, text=True, encoding="utf-8", capture_output=True)
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip()[:400]
-        raise PublishError(f"gh 命令失败（exit {result.returncode}）：{detail}")
+    return subprocess.run(command, text=True, encoding="utf-8", capture_output=True)
+
+
+def _gh_failure_detail(result: subprocess.CompletedProcess[str]) -> str:
+    return (result.stderr or result.stdout or "").strip()[:400]
+
+
+def _run_gh_result(
+    command: list[str],
+    *,
+    attempts: int = _GH_ATTEMPTS,
+) -> subprocess.CompletedProcess[str]:
+    total = max(1, int(attempts))
+    result: subprocess.CompletedProcess[str] | None = None
+    for attempt in range(1, total + 1):
+        result = _run_gh_once(command)
+        if result.returncode == 0 or attempt == total:
+            return result
+        delay = _retry_delay(attempt)
+        log(
+            f"gh 命令失败（exit {result.returncode}），"
+            f"{delay:g} 秒后重试（{attempt + 1}/{total}）"
+        )
+        time.sleep(delay)
+    assert result is not None
     return result
+
+
+def _run_gh(
+    command: list[str],
+    *,
+    attempts: int = _GH_ATTEMPTS,
+) -> subprocess.CompletedProcess[str]:
+    result = _run_gh_result(command, attempts=attempts)
+    if result.returncode != 0:
+        raise PublishError(
+            f"gh 命令失败（exit {result.returncode}）：{_gh_failure_detail(result)}"
+        )
+    return result
+
+
+def _release_exists(
+    gh: str,
+    tag: str,
+    repo: str,
+    *,
+    attempts: int = _GH_ATTEMPTS,
+) -> bool:
+    result = _run_gh_result(
+        [gh, "release", "view", tag, "--repo", repo, "--json", "tagName"],
+        attempts=attempts,
+    )
+    return result.returncode == 0
+
+
+def _run_create_with_recovery(
+    *,
+    gh: str,
+    tag: str,
+    repo: str,
+    create_command: list[str],
+    attempts: int = _GH_ATTEMPTS,
+) -> bool:
+    """执行 create；若失败后远端 Release 已存在，返回 True 以转走 upload/edit。"""
+    total = max(1, int(attempts))
+    result: subprocess.CompletedProcess[str] | None = None
+    for attempt in range(1, total + 1):
+        result = _run_gh_once(create_command)
+        if result.returncode == 0:
+            return False
+        if _release_exists(gh, tag, repo, attempts=1):
+            log("create 返回失败但远端 Release 已存在，转为覆盖上传与编辑")
+            return True
+        if attempt == total:
+            break
+        delay = _retry_delay(attempt)
+        log(
+            f"gh 命令失败（exit {result.returncode}），"
+            f"{delay:g} 秒后重试（{attempt + 1}/{total}）"
+        )
+        time.sleep(delay)
+    assert result is not None
+    raise PublishError(
+        f"gh 命令失败（exit {result.returncode}）：{_gh_failure_detail(result)}"
+    )
+
+
+def _parse_release_view(output: str) -> dict[str, Any]:
+    try:
+        data = json.loads(output)
+    except ValueError as exc:
+        raise PublishError(f"无法解析 gh release view 输出：{exc}") from exc
+    if not isinstance(data, dict):
+        raise PublishError("gh release view 输出不是 JSON 对象")
+    return data
+
+
+def _validate_remote_assets(
+    view_data: dict[str, Any],
+    expected_names: list[str],
+) -> list[str]:
+    assets = view_data.get("assets")
+    if not isinstance(assets, list):
+        raise PublishError("Release 远端信息缺少 assets 列表")
+    remote_names = [
+        item["name"]
+        for item in assets
+        if isinstance(item, dict) and isinstance(item.get("name"), str)
+    ]
+    missing = [name for name in expected_names if name not in remote_names]
+    if missing:
+        raise PublishError(f"Release 远端资产缺失：{', '.join(missing)}")
+    non_ascii = [name for name in remote_names if not _is_ascii_asset_name(name)]
+    if non_ascii:
+        raise PublishError(f"Release 远端资产名不是纯 ASCII：{', '.join(non_ascii)}")
+    return remote_names
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -254,6 +376,12 @@ def main(argv: list[str] | None = None) -> int:
             version,
             allow_mismatch=args.allow_mismatch,
         )
+        setup_path = release_dir / f"{APP_NAME}-setup-{version}.exe"
+        if setup_path.is_file():
+            files.append(setup_path)
+        for path in files:
+            if not _is_ascii_asset_name(path.name):
+                raise PublishError(f"发布资产文件名必须为 ASCII：{path.name}")
         notes = _resolve_notes(
             notes=args.notes,
             notes_file=args.notes_file,
@@ -300,34 +428,44 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         gh = find_gh()
-        auth = subprocess.run(
-            [gh, "auth", "status"],
-            text=True,
-            encoding="utf-8",
-            capture_output=True,
-        )
+        auth = _run_gh_result([gh, "auth", "status"])
         if auth.returncode != 0:
-            raise PublishError("gh 未登录：请先在终端执行 gh auth login")
-        exists_result = subprocess.run(
-            [gh, "release", "view", tag, "--repo", repo],
-            text=True,
-            encoding="utf-8",
-            capture_output=True,
-        )
-        release_exists = exists_result.returncode == 0
-        commands = build_commands(
-            gh=gh,
-            tag=tag,
-            repo=repo,
-            title=title,
-            notes_file=str(notes_path),
-            files=file_args,
-            draft=args.draft,
-            clobber=True,
-            release_exists=release_exists,
-        )
-        for command in commands:
-            _run_gh(command)
+            detail = _gh_failure_detail(auth)
+            suffix = f"（{detail}）" if detail else ""
+            raise PublishError(f"gh 未登录：请先在终端执行 gh auth login{suffix}")
+        release_exists = _release_exists(gh, tag, repo)
+        if not release_exists:
+            create_command = build_commands(
+                gh=gh,
+                tag=tag,
+                repo=repo,
+                title=title,
+                notes_file=str(notes_path),
+                files=file_args,
+                draft=args.draft,
+                clobber=True,
+                release_exists=False,
+            )[0]
+            release_exists = _run_create_with_recovery(
+                gh=gh,
+                tag=tag,
+                repo=repo,
+                create_command=create_command,
+            )
+        if release_exists:
+            commands = build_commands(
+                gh=gh,
+                tag=tag,
+                repo=repo,
+                title=title,
+                notes_file=str(notes_path),
+                files=file_args,
+                draft=args.draft,
+                clobber=True,
+                release_exists=True,
+            )
+            for command in commands:
+                _run_gh(command)
         view = _run_gh(
             [
                 gh,
@@ -337,10 +475,17 @@ def main(argv: list[str] | None = None) -> int:
                 "--repo",
                 repo,
                 "--json",
-                "url,isDraft,isPrerelease,publishedAt,tagName",
+                "url,isDraft,isPrerelease,publishedAt,tagName,assets",
             ]
         )
-        log("发布完成：" + view.stdout.strip())
+        view_data = _parse_release_view(view.stdout)
+        remote_names = _validate_remote_assets(
+            view_data,
+            [path.name for path in files],
+        )
+        log(f"Release URL：{str(view_data.get('url') or '').strip()}")
+        log("Release 资产：" + ", ".join(remote_names))
+        log("发布完成")
         return 0
     except (PublishError, OSError) as exc:
         raise SystemExit(str(exc)) from exc
