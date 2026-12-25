@@ -12,7 +12,6 @@ import {
   type PlanGrouping,
 } from '../planGroups';
 import {
-  IconArrowLeft,
   IconCheckCircle,
   IconChevronRight,
   IconShield,
@@ -26,14 +25,12 @@ interface PlanWorkbenchProps {
   roles: RoleOption[];
   overrides: Record<string, string>;
   busy: boolean;
-  wideMode: boolean;
   onChangeRoles: (updates: Record<string, string>) => Promise<boolean>;
   onResetOverrides: () => Promise<boolean>;
 }
 
 const GROUP_PAGE_SIZE = 30;
 const GROUP_MORE_SIZE = 30;
-const UNCERTAIN_OVERVIEW_LIMIT = 8;
 
 const TONE_CLASSES: Record<
   GroupTone,
@@ -70,7 +67,6 @@ export default function PlanWorkbench({
   roles,
   overrides,
   busy,
-  wideMode,
   onChangeRoles,
   onResetOverrides,
 }: PlanWorkbenchProps) {
@@ -78,11 +74,9 @@ export default function PlanWorkbench({
   const [showBlank, setShowBlank] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [visibleLimits, setVisibleLimits] = useState<Record<string, number>>({});
-  const [selectedParaIndex, setSelectedParaIndex] = useState<number | null>(null);
   const [expandedParaIndex, setExpandedParaIndex] = useState<number | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const pendingScrollRef = useRef<number | null>(null);
-  const autoSelectedRef = useRef(false);
 
   const grouping = useMemo(
     () => buildPlanGroups(plan, filter, showBlank),
@@ -93,11 +87,6 @@ export default function PlanWorkbench({
   const tablesToChange = plan.summary.tables_to_change ?? 0;
   const tablesTotal = plan.summary.tables_total ?? 0;
   const extraChanges = plan.extra_changes ?? [];
-  const uncertainItems = useMemo(() => plan.items.filter((item) => item.uncertain), [plan.items]);
-  const selectedItem =
-    selectedParaIndex === null
-      ? null
-      : plan.items.find((item) => item.para_index === selectedParaIndex) ?? null;
 
   useLayoutEffect(() => {
     const target = pendingScrollRef.current;
@@ -113,17 +102,6 @@ export default function PlanWorkbench({
     const frame = window.requestAnimationFrame(restore);
     return () => window.cancelAnimationFrame(frame);
   }, [plan]);
-
-  useEffect(() => {
-    if (!wideMode) {
-      autoSelectedRef.current = false;
-      return;
-    }
-    if (autoSelectedRef.current || selectedParaIndex !== null) return;
-    autoSelectedRef.current = true;
-    const first = uncertainItems[0] ?? plan.items.find((item) => item.action === 'apply');
-    if (first) setSelectedParaIndex(first.para_index);
-  }, [wideMode, selectedParaIndex, plan.items, uncertainItems]);
 
   const applyUpdates = async (updates: Record<string, string>) => {
     pendingScrollRef.current = scrollRef.current?.scrollTop ?? 0;
@@ -388,13 +366,10 @@ export default function PlanWorkbench({
                     item={item}
                     roles={roles}
                     busy={busy}
-                    wideMode={wideMode}
-                    selected={selectedParaIndex === item.para_index}
-                    expanded={!wideMode && expandedParaIndex === item.para_index}
+                    expanded={expandedParaIndex === item.para_index}
+                    manual={Object.prototype.hasOwnProperty.call(overrides, String(item.para_index))}
                     similar={similarUncertainItems(plan.items, item)}
-                    onSelect={() => setSelectedParaIndex(item.para_index)}
                     onToggle={() => {
-                      setSelectedParaIndex(item.para_index);
                       setExpandedParaIndex((current) =>
                         current === item.para_index ? null : item.para_index,
                       );
@@ -430,257 +405,6 @@ export default function PlanWorkbench({
     return <div className="space-y-2">{grouping.groups.map(renderGroup)}</div>;
   };
 
-  const renderOverview = () => (
-    <div className="space-y-3 p-3">
-      <div>
-        <div className="text-[13px] font-semibold text-slate-800">本次变更摘要</div>
-        <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
-          在左侧选择段落，查看完整格式对照与角色操作。
-        </p>
-      </div>
-
-      <div className="grid grid-cols-2 gap-1.5">
-        <OverviewMetric label="将调段落" value={plan.summary.to_change} tone="blue" />
-        <OverviewMetric
-          label="待确认角色"
-          value={plan.summary.uncertain}
-          tone={plan.summary.uncertain > 0 ? 'amber' : 'slate'}
-        />
-        <OverviewMetric
-          label="表格调整"
-          value={tablesTotal > 0 ? `${tablesToChange}/${tablesTotal}` : '0'}
-          tone={tablesToChange > 0 ? 'blue' : 'slate'}
-        />
-        <OverviewMetric
-          label="页面/页眉页脚"
-          value={extraChanges.length}
-          tone={extraChanges.length > 0 ? 'blue' : 'slate'}
-        />
-      </div>
-
-      <div className="flex items-start gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-[10.5px] leading-relaxed text-slate-500">
-        <IconShield className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
-        <span>应用前自动快照备份并复核段落指纹；不自动保存，Ctrl+Z 可一次撤销全部修改。</span>
-      </div>
-
-      <section>
-        <div className="mb-1.5 flex items-center justify-between gap-2">
-          <h4 className="text-[11.5px] font-semibold text-slate-700">待确认集中处理</h4>
-          <span className="text-[10px] text-slate-400">{uncertainItems.length} 段</span>
-        </div>
-        {uncertainItems.length === 0 ? (
-          <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 px-2.5 py-2 text-[10.5px] leading-relaxed text-emerald-700">
-            没有待确认角色，核对左侧清单后可直接确认应用。
-          </div>
-        ) : (
-          <div className="overflow-hidden rounded-lg border border-amber-200 bg-white">
-            {uncertainItems.slice(0, UNCERTAIN_OVERVIEW_LIMIT).map((item) => (
-              <button
-                key={item.para_index}
-                type="button"
-                onClick={() => setSelectedParaIndex(item.para_index)}
-                className={`flex w-full items-center gap-1.5 border-b border-amber-100 px-2 py-1.5 text-left text-[10.5px] last:border-b-0 hover:bg-amber-50 ${
-                  selectedParaIndex === item.para_index ? 'bg-amber-50' : 'bg-amber-50/30'
-                }`}
-              >
-                <span className="w-7 shrink-0 font-mono text-[10px] text-slate-400">
-                  #{item.para_index}
-                </span>
-                <span className="min-w-0 flex-1 truncate text-slate-700" title={item.text_preview}>
-                  {item.text_preview || '空白段'}
-                </span>
-                <span className="shrink-0 rounded bg-amber-100 px-1 py-0.5 text-[9.5px] font-medium text-amber-800">
-                  {item.role_label}
-                </span>
-              </button>
-            ))}
-            {uncertainItems.length > UNCERTAIN_OVERVIEW_LIMIT && (
-              <button
-                type="button"
-                onClick={() => changeFilter('uncertain')}
-                className="w-full py-1.5 text-[10px] font-medium text-amber-800 hover:bg-amber-50"
-              >
-                查看全部 {uncertainItems.length} 段待确认
-              </button>
-            )}
-          </div>
-        )}
-      </section>
-
-      {extraChanges.length > 0 && (
-        <section>
-          <h4 className="mb-1.5 text-[11.5px] font-semibold text-slate-700">页面与页眉页脚</h4>
-          <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-2">
-            <ul className="space-y-1 text-[10.5px] leading-relaxed text-slate-600">
-              {extraChanges.slice(0, 5).map((change, index) => (
-                <li key={index} className="flex items-start gap-1.5">
-                  <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-blue-500" />
-                  <span className="selectable min-w-0 break-words">{change}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
-      )}
-
-      <div className="text-[10px] leading-relaxed text-slate-400">
-        快捷键：<kbd className="rounded border border-slate-200 bg-white px-1">Enter</kbd> 确认应用 ·{' '}
-        <kbd className="rounded border border-slate-200 bg-white px-1">Esc</kbd> 返回
-      </div>
-    </div>
-  );
-
-  const renderDetail = (item: PlanItem) => {
-    const blank = item.text_preview.trim() === '';
-    const similar = similarUncertainItems(plan.items, item);
-    const showBatch = similar.length > 1 || (!item.uncertain && similar.length > 0);
-    const manual = Object.prototype.hasOwnProperty.call(overrides, String(item.para_index));
-
-    return (
-      <div className="space-y-3 p-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setSelectedParaIndex(null)}
-              className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[10.5px] text-slate-500 transition hover:bg-white hover:text-slate-700"
-              title="返回本次变更摘要"
-            >
-              <IconArrowLeft className="h-3.5 w-3.5" />
-              摘要
-            </button>
-            <span className="truncate text-[12.5px] font-semibold text-slate-800">
-              #{item.para_index} 段落详情
-            </span>
-          </div>
-          <span
-            className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-              item.uncertain
-                ? 'bg-amber-100 text-amber-800'
-                : item.action === 'apply'
-                  ? 'bg-blue-100 text-blue-700'
-                  : item.action === 'already_ok'
-                    ? 'bg-emerald-100 text-emerald-700'
-                    : 'bg-slate-200 text-slate-600'
-            }`}
-          >
-            {item.uncertain ? '待确认' : actionText(item.action)}
-          </span>
-        </div>
-
-        <section className="rounded-lg border border-slate-200 bg-white px-2.5 py-2">
-          <div className="text-[10px] font-medium text-slate-400">段落预览（前 40 字）</div>
-          <div
-            className={`selectable mt-1 whitespace-pre-wrap break-words text-[11.5px] leading-relaxed ${
-              blank ? 'italic text-slate-400' : 'text-slate-800'
-            }`}
-          >
-            {blank ? '空白段（无可显示文本）' : item.text_preview}
-          </div>
-          <div
-            className={`mt-2 rounded-md px-2 py-1.5 text-[10.5px] leading-relaxed ${
-              item.uncertain
-                ? 'bg-amber-50 text-amber-800'
-                : 'border border-slate-100 bg-slate-50 text-slate-500'
-            }`}
-          >
-            <span className="font-medium">识别原因：</span>
-            {item.reason}
-          </div>
-        </section>
-
-        <section className="rounded-lg border border-slate-200 bg-white px-2.5 py-2">
-          <div className="mb-1.5 flex items-center justify-between gap-2">
-            <label className="text-[11px] font-medium text-slate-600" htmlFor="detail-role-select">
-              段落角色
-            </label>
-            {manual && (
-              <span className="rounded-full bg-blue-50 px-1.5 py-0.5 text-[9.5px] font-medium text-blue-700">
-                已手动调整
-              </span>
-            )}
-          </div>
-          <RoleSelect
-            value={item.role}
-            roles={roles}
-            disabled={busy}
-            onChange={(role) => void applyUpdates({ [String(item.para_index)]: role })}
-            tone={item.uncertain ? 'amber' : 'default'}
-            ariaLabel={`调整第 ${item.para_index} 段角色`}
-            testId="detail-role-select"
-          />
-          <p className="mt-1.5 text-[10px] leading-relaxed text-slate-400">
-            修改后自动刷新清单，保持当前过滤、分组与滚动位置。
-          </p>
-        </section>
-
-        {showBatch && (
-          <BatchRoleControl
-            target={item}
-            similar={similar}
-            roles={roles}
-            busy={busy}
-            onApply={(updates) => void applyUpdates(updates)}
-          />
-        )}
-
-        <section>
-          <div className="mb-1.5 flex items-center justify-between gap-2">
-            <h4 className="text-[11.5px] font-semibold text-slate-700">当前格式 vs 目标格式</h4>
-            <span className="shrink-0 text-[10px] text-slate-400">
-              {actionText(item.action)}
-              {item.diffs.length > 0 ? ` · ${item.diffs.length} 项差异` : ''}
-            </span>
-          </div>
-          <FormatCompare item={item} />
-        </section>
-
-        {item.action === 'already_ok' && (
-          <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-2.5 py-2 text-[10.5px] text-emerald-700">
-            此段在当前范围已合规，不会修改。
-          </div>
-        )}
-        {item.action === 'skip' && (
-          <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-[10.5px] text-slate-500">
-            此段在当前范围或角色下跳过，不会修改。
-          </div>
-        )}
-        {item.action === 'apply' && (
-          <div className="rounded-lg border border-blue-100 bg-blue-50/60 px-2.5 py-2 text-[10.5px] text-blue-700">
-            确认后将修改 {item.diffs.length} 项格式；应用前会复核段落指纹。
-          </div>
-        )}
-      </div>
-    );
-  };
-
-  if (wideMode) {
-    return (
-      <div
-        data-testid="plan-workbench"
-        data-layout="split"
-        className="grid h-full min-h-0 grid-cols-[57%_43%]"
-      >
-        <section className="flex min-h-0 min-w-0 flex-col border-r border-slate-200 bg-slate-50">
-          <div className="flex-none border-b border-slate-200 bg-white px-3 py-2.5">{controls}</div>
-          <div
-            ref={scrollRef}
-            data-testid="content-scroll"
-            className="min-h-0 flex-1 overflow-y-auto px-3 py-2.5"
-          >
-            {renderGroups()}
-          </div>
-        </section>
-        <aside
-          data-testid="detail-pane"
-          className="min-h-0 min-w-0 overflow-y-auto bg-slate-50/70"
-        >
-          {selectedItem ? renderDetail(selectedItem) : renderOverview()}
-        </aside>
-      </div>
-    );
-  }
-
   return (
     <div data-testid="plan-workbench" data-layout="single" className="flex h-full min-h-0 flex-col">
       <div
@@ -694,16 +418,13 @@ export default function PlanWorkbench({
     </div>
   );
 }
-
 interface PlanRowProps {
   item: PlanItem;
   roles: RoleOption[];
   busy: boolean;
-  wideMode: boolean;
-  selected: boolean;
   expanded: boolean;
+  manual: boolean;
   similar: PlanItem[];
-  onSelect: () => void;
   onToggle: () => void;
   onChangeRole: (role: string) => void;
   onBatchApply: (updates: Record<string, string>) => void;
@@ -713,21 +434,15 @@ function PlanRow({
   item,
   roles,
   busy,
-  wideMode,
-  selected,
   expanded,
+  manual,
   similar,
-  onSelect,
   onToggle,
   onChangeRole,
   onBatchApply,
 }: PlanRowProps) {
   const blank = item.text_preview.trim() === '';
   const showBatch = similar.length > 1 || (!item.uncertain && similar.length > 0);
-  const handleActivate = () => {
-    if (wideMode) onSelect();
-    else onToggle();
-  };
 
   return (
     <div
@@ -739,23 +454,21 @@ function PlanRow({
       data-blank={blank ? 'true' : 'false'}
       className={`border-t border-slate-100 transition first:border-t-0 ${
         item.uncertain ? 'bg-amber-50/35' : 'bg-white'
-      } ${selected ? 'shadow-[inset_2px_0_0_#2563eb]' : ''}`}
+      }`}
     >
       <div
         role="button"
         tabIndex={0}
-        aria-expanded={wideMode ? selected : expanded}
-        onClick={handleActivate}
+        aria-expanded={expanded}
+        onClick={onToggle}
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return;
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
-            handleActivate();
+            onToggle();
           }
         }}
-        className={`flex h-10 cursor-pointer items-center gap-1.5 px-2 outline-none transition hover:bg-slate-50/80 ${
-          selected && wideMode ? 'bg-blue-50/40' : ''
-        }`}
+        className="flex h-10 cursor-pointer items-center gap-1.5 px-2 outline-none transition hover:bg-slate-50/80"
       >
         <span className="w-7 shrink-0 font-mono text-[10px] text-slate-400">
           #{item.para_index}
@@ -789,16 +502,14 @@ function PlanRow({
           ariaLabel={`调整第 ${item.para_index} 段角色`}
           testId="role-select"
         />
-        {!wideMode && (
-          <IconChevronRight
-            className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${
-              expanded ? 'rotate-90' : ''
-            }`}
-          />
-        )}
+        <IconChevronRight
+          className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${
+            expanded ? 'rotate-90' : ''
+          }`}
+        />
       </div>
 
-      {!wideMode && expanded && (
+      {expanded && (
         <div data-testid="row-detail" className="border-t border-slate-100 bg-slate-50/70 px-2.5 py-2">
           <div className="text-[10px] font-medium text-slate-400">段落预览（前 40 字）</div>
           <div
@@ -818,6 +529,28 @@ function PlanRow({
             <span className="font-medium">识别原因：</span>
             {item.reason}
           </div>
+          <div className="mt-2 rounded-md border border-slate-200 bg-white px-2 py-1.5">
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <span className="text-[10px] font-medium text-slate-500">段落角色</span>
+              {manual && (
+                <span className="rounded-full bg-blue-50 px-1.5 py-0.5 text-[9px] font-medium text-blue-700">
+                  已手动调整
+                </span>
+              )}
+            </div>
+            <RoleSelect
+              value={item.role}
+              roles={roles}
+              disabled={busy}
+              onChange={onChangeRole}
+              tone={item.uncertain ? 'amber' : 'default'}
+              ariaLabel={`调整第 ${item.para_index} 段角色`}
+              testId="detail-role-select"
+            />
+            <p className="mt-1 text-[9.5px] leading-relaxed text-slate-400">
+              修改后自动刷新清单，保持当前过滤、分组与滚动位置。
+            </p>
+          </div>
           <div className="mt-2">
             <div className="mb-1 flex items-center justify-between gap-2 text-[10.5px] text-slate-500">
               <span className="font-medium">当前格式 → 目标格式</span>
@@ -836,6 +569,21 @@ function PlanRow({
               busy={busy}
               onApply={onBatchApply}
             />
+          )}
+          {item.action === 'already_ok' && (
+            <div className="mt-2 rounded-md border border-emerald-200 bg-emerald-50/60 px-2 py-1.5 text-[10px] text-emerald-700">
+              此段在当前范围已合规，不会修改。
+            </div>
+          )}
+          {item.action === 'skip' && (
+            <div className="mt-2 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-[10px] text-slate-500">
+              此段在当前范围或角色下跳过，不会修改。
+            </div>
+          )}
+          {item.action === 'apply' && (
+            <div className="mt-2 rounded-md border border-blue-100 bg-blue-50/60 px-2 py-1.5 text-[10px] text-blue-700">
+              确认后将修改 {item.diffs.length} 项格式；应用前会复核段落指纹。
+            </div>
           )}
         </div>
       )}
@@ -962,28 +710,6 @@ function PlanEmptyState({
           查看全部
         </button>
       )}
-    </div>
-  );
-}
-
-function OverviewMetric({
-  label,
-  value,
-  tone,
-}: {
-  label: string;
-  value: number | string;
-  tone: 'blue' | 'amber' | 'slate';
-}) {
-  const toneClass = {
-    blue: 'bg-blue-50 text-blue-700',
-    amber: 'bg-amber-50 text-amber-700',
-    slate: 'bg-white text-slate-700',
-  }[tone];
-  return (
-    <div className={`rounded-lg border border-slate-200 px-2.5 py-2 ${toneClass}`}>
-      <div className="text-[15px] font-semibold leading-5">{value}</div>
-      <div className="mt-0.5 text-[10px] text-slate-500">{label}</div>
     </div>
   );
 }

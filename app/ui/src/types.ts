@@ -122,6 +122,46 @@ export interface BootstrapData {
   roles: RoleOption[];
 }
 
+export interface SettingsOverview {
+  settings: {
+    on_top: boolean;
+    auto_check_update: boolean;
+  };
+  backup: {
+    count: number;
+    total_bytes: number;
+    path: string;
+  };
+  paths: {
+    presets_dir: string;
+    backups_dir: string;
+    logs_dir: string;
+  };
+  version: string;
+  publisher: string;
+  repo_url: string;
+  frozen: boolean;
+}
+
+export interface UpdateState {
+  status: 'idle' | 'checking' | 'downloading' | 'ready' | 'up_to_date' | 'error' | string;
+  current_version: string;
+  version: string;
+  notes: string;
+  published_at: string;
+  path: string;
+  filename: string;
+  size: number;
+  sha256: string;
+  error: string;
+  message: string;
+  last_checked: number;
+  dismissed: boolean;
+  can_install: boolean;
+  pending_on_exit: boolean;
+  frozen: boolean;
+}
+
 export type ScopeKey = 'all' | 'font' | 'paragraph' | 'heading' | 'header_footer' | 'table';
 
 export type BusyAction = '' | 'plan' | 'apply' | 'check' | 'template' | 'export' | 'override';
