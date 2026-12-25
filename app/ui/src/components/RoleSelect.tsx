@@ -50,7 +50,7 @@ export default function RoleSelect({
         compact ? 'h-7 w-[88px] px-1.5 text-[11px]' : 'h-8 w-full px-2 text-[11.5px]'
       } ${className}`}
     >
-      {!known && <option value={value}>{value}</option>}
+      {!known && <option value={value}>{value || '未映射（沿用预设）'}</option>}
       {groups.map((group) => (
         <optgroup key={group.label} label={group.label}>
           {group.options.map((role) => (
