@@ -3,11 +3,13 @@
 用法（仓库根目录）：
     python scripts/build_release.py --notes "更新说明"
     python scripts/build_release.py --skip-pyinstaller --exe path/to/app.exe
+    python scripts/build_release.py --skip-installer
 
 产物（默认 ``release/v<version>/``）：
 - word-format-assistant-<version>.exe（ASCII 资产名）
+- word-format-assistant-setup-<version>.exe（Inno Setup 每用户安装包，可用 --skip-installer 跳过）
 - SHA256SUMS
-- latest.json（含 version/notes/published_at/assets/signed）
+- latest.json（含 version/notes/published_at/assets/signed，仅收录便携 exe）
 """
 from __future__ import annotations
 
@@ -40,6 +42,7 @@ from app.update.client import (
     UpdateError,
     is_safe_ascii_asset_name,
     normalize_version,
+    parse_version,
     parse_sums,
     verify_release_signature,
 )
@@ -131,11 +134,16 @@ def _load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
 
 
 def ensure_icon(path: Path | str = ICON_PATH) -> Path:
-    """按需生成多尺寸“字/排版”风格图标。"""
+    """确保目标图标存在：优先复用已提交图标，缺失时再回退绘制。"""
     icon_path = Path(path)
     if icon_path.is_file():
         return icon_path
     icon_path.parent.mkdir(parents=True, exist_ok=True)
+    if icon_path.resolve() != ICON_PATH.resolve() and ICON_PATH.is_file():
+        shutil.copy2(ICON_PATH, icon_path)
+        log(f"已复制默认图标：{ICON_PATH} -> {icon_path}")
+        return icon_path
+
     canvas = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas)
 
@@ -168,6 +176,57 @@ def run(cmd: list[str], cwd: Path | None = None) -> None:
     subprocess.run(cmd, cwd=str(cwd or ROOT), check=True)
 
 
+def write_version_info(version: str, target_path: Path) -> Path:
+    from PyInstaller.utils.win32.versioninfo import (
+        FixedFileInfo,
+        StringFileInfo,
+        StringStruct,
+        StringTable,
+        VarFileInfo,
+        VarStruct,
+        VSVersionInfo,
+    )
+
+    normalized = normalize_version(version)
+    major, minor, patch = parse_version(normalized)
+    version_tuple = (major, minor, patch, 0)
+    info = VSVersionInfo(
+        ffi=FixedFileInfo(
+            filevers=version_tuple,
+            prodvers=version_tuple,
+            mask=0x3F,
+            flags=0x0,
+            OS=0x40004,
+            fileType=0x1,
+            subtype=0x0,
+        ),
+        kids=[
+            StringFileInfo(
+                [
+                    StringTable(
+                        "080404B0",
+                        [
+                            StringStruct("CompanyName", "LXH"),
+                            StringStruct("FileDescription", "Word 排版助手"),
+                            StringStruct("FileVersion", normalized),
+                            StringStruct("InternalName", "word-format-assistant"),
+                            StringStruct("LegalCopyright", "Copyright (C) LXH"),
+                            StringStruct("OriginalFilename", "word-format-assistant.exe"),
+                            StringStruct("ProductName", "Word 排版助手"),
+                            StringStruct("ProductVersion", normalized),
+                        ],
+                    )
+                ]
+            ),
+            VarFileInfo([VarStruct("Translation", [2052, 1200])]),
+        ],
+    )
+    target_path = Path(target_path)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    target_path.write_text(str(info), encoding="utf-8")
+    return target_path
+
+
 def build_frontend(force: bool = False) -> None:
     ui_dir = ROOT / "app" / "ui"
     dist_index = ui_dir / "dist" / "index.html"
@@ -184,20 +243,23 @@ def build_frontend(force: bool = False) -> None:
         raise SystemExit(f"前端构建后仍未找到：{dist_index}")
 
 
-def build_pyinstaller() -> Path:
-    icon = ensure_icon()
-    ui_dist = ROOT / "app" / "ui" / "dist"
-    presets = ROOT / "app" / "rules" / "presets"
-    if not (ui_dist / "index.html").is_file():
-        raise SystemExit("缺少 app/ui/dist/index.html，请先构建前端")
-    if not presets.is_dir():
-        raise SystemExit(f"缺少内置预设目录：{presets}")
+def build_pyinstaller_command(
+    *,
+    icon: Path = ICON_PATH,
+    version_file: Path | None = None,
+    include_defaults: bool | None = None,
+) -> list[str]:
+    if version_file is None:
+        version_file = ROOT / "build" / "version_info.txt"
+    if include_defaults is None:
+        include_defaults = (ROOT / "app" / "update" / "update_defaults.json").is_file()
 
     sep = os.pathsep
+    ui_dist = ROOT / "app" / "ui" / "dist"
+    presets = ROOT / "app" / "rules" / "presets"
     dist_dir = ROOT / "dist"
     work_dir = ROOT / "build" / "pyinstaller"
     spec_dir = ROOT / "build"
-    spec_dir.mkdir(parents=True, exist_ok=True)
 
     cmd = [
         sys.executable,
@@ -211,6 +273,8 @@ def build_pyinstaller() -> Path:
         APP_NAME,
         "--icon",
         str(icon),
+        "--version-file",
+        str(version_file),
         "--distpath",
         str(dist_dir),
         "--workpath",
@@ -223,13 +287,12 @@ def build_pyinstaller() -> Path:
         f"{ui_dist}{sep}app/ui/dist",
         "--add-data",
         f"{presets}{sep}app/rules/presets",
+        "--add-data",
+        f"{icon}{sep}scripts",
     ]
-    defaults_file = ROOT / "app" / "update" / "update_defaults.json"
-    if defaults_file.is_file():
+    if include_defaults:
+        defaults_file = ROOT / "app" / "update" / "update_defaults.json"
         cmd += ["--add-data", f"{defaults_file}{sep}app/update"]
-        log("检测到 app/update/update_defaults.json，将随 exe 内置")
-    else:
-        log("未找到 app/update/update_defaults.json，构建不含内置 token 的 exe")
 
     hidden_imports = [
         "webview.platforms.winforms",
@@ -243,12 +306,99 @@ def build_pyinstaller() -> Path:
         cmd += ["--hidden-import", module]
     cmd += ["--collect-all", "clr_loader"]
     cmd += [str(ROOT / "app" / "main.py")]
+    return cmd
+
+
+def build_pyinstaller(version: str | None = None) -> Path:
+    normalized = normalize_version(version or __version__)
+    icon = ensure_icon()
+    ui_dist = ROOT / "app" / "ui" / "dist"
+    presets = ROOT / "app" / "rules" / "presets"
+    if not (ui_dist / "index.html").is_file():
+        raise SystemExit("缺少 app/ui/dist/index.html，请先构建前端")
+    if not presets.is_dir():
+        raise SystemExit(f"缺少内置预设目录：{presets}")
+
+    version_info_path = write_version_info(
+        normalized,
+        ROOT / "build" / "version_info.txt",
+    )
+    defaults_file = ROOT / "app" / "update" / "update_defaults.json"
+    include_defaults = defaults_file.is_file()
+    if include_defaults:
+        log("检测到 app/update/update_defaults.json，将随 exe 内置")
+    else:
+        log("未找到 app/update/update_defaults.json，构建不含内置 token 的 exe")
+
+    spec_dir = ROOT / "build"
+    spec_dir.mkdir(parents=True, exist_ok=True)
+    cmd = build_pyinstaller_command(
+        icon=icon,
+        version_file=version_info_path,
+        include_defaults=include_defaults,
+    )
 
     run(cmd)
-    exe_path = dist_dir / f"{APP_NAME}.exe"
+    exe_path = ROOT / "dist" / f"{APP_NAME}.exe"
     if not exe_path.is_file():
         raise SystemExit(f"PyInstaller 未生成预期产物：{exe_path}")
     return exe_path
+
+
+def find_iscc(explicit: str | None = None) -> str:
+    if explicit:
+        candidate = Path(explicit)
+        if candidate.is_file():
+            return str(candidate)
+        resolved = shutil.which(explicit)
+        if resolved:
+            return resolved
+    found = shutil.which("ISCC.exe") or shutil.which("iscc")
+    if found:
+        return found
+    candidates: list[Path] = []
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if local_appdata:
+        candidates.append(Path(local_appdata) / "Programs" / "Inno Setup 6" / "ISCC.exe")
+    candidates += [
+        Path(r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"),
+        Path(r"C:\Program Files\Inno Setup 6\ISCC.exe"),
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    hint = f"（指定的 {explicit} 不存在）" if explicit else ""
+    raise SystemExit(
+        f"找不到 Inno Setup 6 的 ISCC.exe{hint}，请先安装 Inno Setup 6（https://jrsoftware.org/isinfo.php）"
+    )
+
+
+def build_installer(
+    *,
+    version: str,
+    portable_exe: Path,
+    out_dir: Path,
+    iscc_path: str | None = None,
+) -> Path:
+    normalized = normalize_version(version)
+    portable = Path(portable_exe).resolve()
+    if not portable.is_file():
+        raise SystemExit(f"找不到便携版 exe，无法制作安装包：{portable}")
+    out_path = Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+    iscc = find_iscc(iscc_path)
+    cmd = [
+        iscc,
+        f"/DAppVersion={normalized}",
+        f"/DAppExePath={portable}",
+        f"/DOutputDir={out_path.resolve()}",
+        str(ROOT / "scripts" / "installer.iss"),
+    ]
+    run(cmd)
+    setup_exe = out_path / f"{APP_NAME}-setup-{normalized}.exe"
+    if not setup_exe.is_file():
+        raise SystemExit(f"Inno Setup 未生成预期安装包：{setup_exe}")
+    return setup_exe
 
 
 def build_manifest(
@@ -359,7 +509,7 @@ def write_release_artifacts(
     if exe_path.resolve() != target_exe.resolve():
         shutil.copy2(exe_path, target_exe)
     for stale in out_dir.glob(f"{APP_NAME}-*.exe"):
-        if stale.name != filename:
+        if stale.name != filename and "-setup-" not in stale.name:
             try:
                 stale.unlink()
             except OSError:
@@ -428,6 +578,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-dir", default=None, help="发布产物输出目录")
     parser.add_argument("--repo", default=None, help="GitHub 仓库 owner/name")
     parser.add_argument("--key", default=None, help="Ed25519 私钥 PEM 路径")
+    parser.add_argument("--skip-installer", action="store_true", help="跳过 Inno Setup 安装包构建")
+    parser.add_argument("--iscc", default=None, help="指定 Inno Setup ISCC.exe 路径")
     args = parser.parse_args(argv)
 
     try:
@@ -450,7 +602,7 @@ def main(argv: list[str] | None = None) -> int:
         log(f"复用已有 exe：{exe_path}")
     else:
         build_frontend(force=args.build_ui)
-        exe_path = build_pyinstaller()
+        exe_path = build_pyinstaller(version=version)
 
     notes = _resolve_notes(args, version)
     target_exe, manifest = write_release_artifacts(
@@ -479,11 +631,44 @@ def main(argv: list[str] | None = None) -> int:
     ):
         raise SystemExit("发布产物自检失败：存在非 ASCII 资产文件名")
 
+    setup_exe: Path | None = None
+    if not args.skip_installer:
+        try:
+            setup_exe = build_installer(
+                version=version,
+                portable_exe=target_exe,
+                out_dir=out_dir,
+                iscc_path=args.iscc,
+            )
+        except (subprocess.CalledProcessError, OSError) as exc:
+            raise SystemExit(f"构建 Inno Setup 安装包失败：{exc}") from exc
+
+    exe_assets = [name for name in loaded["assets"] if name.lower().endswith(".exe")]
+    if len(exe_assets) != 1 or any("-setup-" in name for name in exe_assets):
+        raise SystemExit("发布产物自检失败：latest.json 必须且只能包含一个便携 exe 资产")
+    if setup_exe is not None:
+        sums_keys = parse_sums(loaded["signed"]["sums"])
+        if not setup_exe.is_file():
+            raise SystemExit(f"发布产物自检失败：安装包不存在：{setup_exe}")
+        if not is_safe_ascii_asset_name(setup_exe.name):
+            raise SystemExit(f"发布产物自检失败：安装包文件名不是 ASCII 安全名：{setup_exe.name!r}")
+        if (
+            setup_exe.name in loaded["assets"]
+            or setup_exe.name in sums_keys
+            or setup_exe.name in loaded["signed"]["sums"]
+        ):
+            raise SystemExit("发布产物自检失败：自更新清单不得包含安装包")
+
     log(f"版本：{version}")
     log(f"仓库：{repo}")
-    log(f"资产：{target_exe.name}（{target_exe.stat().st_size / 1048576:.1f} MB）")
+    log(f"便携版 exe：{target_exe}（{target_exe.stat().st_size / 1048576:.1f} MB）")
+    if setup_exe is not None:
+        log(f"安装包：{setup_exe}（{setup_exe.stat().st_size / 1048576:.1f} MB）")
+    log(f"更新清单：{latest_path}")
+    log(f"校验清单：{out_dir / 'SHA256SUMS'}")
     log(f"SHA-256：{manifest['assets'][target_exe.name]['sha256']}")
     log(f"产物目录：{out_dir}")
+    log("签名私钥与内置公钥匹配：一致")
     log("签名与资产名自检通过")
     return 0
 

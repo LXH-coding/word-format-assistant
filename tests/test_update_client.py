@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.update.client import (
+    DEFAULT_API_BASE,
     UpdateConfig,
     UpdateError,
     UpdateService,
@@ -22,6 +23,7 @@ from app.update.client import (
     mask_token,
     parse_version,
 )
+from app.update import client as client_module
 
 
 @pytest.fixture(autouse=True)
@@ -555,3 +557,186 @@ def test_non_frozen_install_is_rejected_with_actionable_message(tmp_path: Path) 
         service.install_now(frozen=False)
     with pytest.raises(UpdateError, match="源码运行模式不支持自替换安装"):
         service.install_on_exit(frozen=False)
+
+
+def test_snapshot_includes_frozen_flag(tmp_path: Path) -> None:
+    _, pub = _keypair()
+    service = _service(tmp_path, pub)
+    state = service.snapshot()
+    assert state["frozen"] is False
+
+
+def test_auto_check_switch_blocks_background_check_but_not_manual_check(
+    tmp_path: Path,
+) -> None:
+    key, pub = _keypair()
+    feed_dir = tmp_path / "feed"
+    content = b"auto-check-binary"
+    _make_feed(feed_dir, "0.2.0", content, key)
+    config = UpdateConfig(feed=str(feed_dir))
+    loader_calls = 0
+    logs: list[str] = []
+
+    def loader() -> UpdateConfig:
+        nonlocal loader_calls
+        loader_calls += 1
+        return config
+
+    service = UpdateService(
+        current_version="0.1.0",
+        public_key_hex=pub,
+        config_loader=loader,
+        temp_base=tmp_path / "wordfmt-update",
+        state_file=tmp_path / "state.json",
+        logger=logs.append,
+        sleep_fn=lambda _delay: None,
+    )
+    service.set_auto_check_enabled(False)
+    service.start_background_check(delay=0.01)
+    threading.Event().wait(0.2)
+
+    assert loader_calls == 0
+    assert service.snapshot()["status"] == "idle"
+    assert any("启动自动检查更新已关闭" in line for line in logs)
+
+    service.set_auto_check_enabled(True)
+    state = service.check(force=True)
+    assert state["status"] == "ready", state
+    assert loader_calls == 1
+    assert Path(state["path"]).read_bytes() == content
+
+
+def test_disabling_auto_check_during_delay_cancels_background_check(
+    tmp_path: Path,
+) -> None:
+    key, pub = _keypair()
+    feed_dir = tmp_path / "feed"
+    _make_feed(feed_dir, "0.2.0", b"cancel-binary", key)
+    config = UpdateConfig(feed=str(feed_dir))
+    loader_calls = 0
+
+    def loader() -> UpdateConfig:
+        nonlocal loader_calls
+        loader_calls += 1
+        return config
+
+    entered_sleep = threading.Event()
+    release_sleep = threading.Event()
+
+    def blocking_sleep(_delay: float) -> None:
+        entered_sleep.set()
+        release_sleep.wait(2.0)
+
+    service = UpdateService(
+        current_version="0.1.0",
+        public_key_hex=pub,
+        config_loader=loader,
+        temp_base=tmp_path / "wordfmt-update",
+        state_file=tmp_path / "state.json",
+        logger=lambda _message: None,
+        sleep_fn=blocking_sleep,
+    )
+    service.start_background_check(delay=0.01)
+    assert entered_sleep.wait(1.0)
+    service.set_auto_check_enabled(False)
+    release_sleep.set()
+    threading.Event().wait(0.2)
+
+    assert loader_calls == 0
+    assert service.snapshot()["status"] == "idle"
+
+
+def test_public_repo_direct_download_uses_github_without_token_or_api(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key, pub = _keypair()
+    feed_dir = tmp_path / "feed"
+    filename = "word-format-assistant-0.3.0.exe"
+    content = b"public-release-binary"
+    _make_feed(feed_dir, "0.3.0", content, key, filename=filename)
+    feed_bytes = (feed_dir / "latest.json").read_bytes()
+    expected_latest_url = (
+        "https://github.com/LXH-coding/word-format-assistant/"
+        "releases/latest/download/latest.json"
+    )
+    expected_asset_url = (
+        "https://github.com/LXH-coding/word-format-assistant/"
+        "releases/download/v0.3.0/word-format-assistant-0.3.0.exe"
+    )
+
+    feed_requests: list[tuple[str, dict[str, str], str, str]] = []
+    download_requests: list[tuple[str, dict[str, str], str]] = []
+
+    def fake_get_bytes(
+        url: str,
+        *,
+        headers: dict[str, str],
+        token: str,
+        context: str,
+        limit: int,
+        timeout: float,
+    ) -> bytes:
+        feed_requests.append((url, dict(headers), token, context))
+        return feed_bytes
+
+    def fake_download(
+        url: str,
+        *,
+        headers: dict[str, str],
+        token: str,
+        context: str,
+        part_path: Path,
+        expected_size: int,
+        expected_sha256: str,
+    ) -> tuple[str, int]:
+        download_requests.append((url, dict(headers), token))
+        assert context == "feed"
+        assert expected_size == len(content)
+        assert expected_sha256 == hashlib.sha256(content).hexdigest()
+        part_path.parent.mkdir(parents=True, exist_ok=True)
+        part_path.write_bytes(content)
+        return expected_sha256, len(content)
+
+    monkeypatch.setattr(client_module, "_http_get_bytes", fake_get_bytes)
+    monkeypatch.setattr(client_module, "_http_download_to_part", fake_download)
+    service = _service(
+        tmp_path,
+        pub,
+        current_version="0.1.0",
+        token="",
+        api_base=DEFAULT_API_BASE,
+    )
+
+    state = service.check(force=True)
+
+    assert state["status"] == "ready", state
+    assert state["version"] == "0.3.0"
+    assert Path(state["path"]).read_bytes() == content
+    assert feed_requests == [
+        (expected_latest_url, {"Accept": "application/json"}, "", "feed")
+    ]
+    assert len(download_requests) == 1
+    asset_url, asset_headers, asset_token = download_requests[0]
+    assert asset_url == expected_asset_url
+    assert "Authorization" not in asset_headers
+    assert asset_token == ""
+    assert all("api.github.com" not in url for url, *_ in feed_requests)
+    assert "api.github.com" not in asset_url
+
+
+def test_public_repo_direct_feed_rejects_invalid_version(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, pub = _keypair()
+    monkeypatch.setattr(
+        client_module,
+        "_http_get_bytes",
+        lambda *args, **kwargs: json.dumps({"version": "not-a-version"}).encode("utf-8"),
+    )
+    service = _service(tmp_path, pub, current_version="0.1.0")
+    state = service.check(force=True)
+    assert state["status"] == "error"
+    assert "版本号格式无效" in state["error"]
+    assert "api.github.com" not in state["error"]

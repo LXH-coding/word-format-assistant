@@ -395,16 +395,16 @@ def _http_error(response: requests.Response, context: str, token: str) -> Update
     if context == "github":
         if status == 404:
             return UpdateError(
-                "检查更新失败：未找到 Release（仓库可能尚无 Release，或私有仓库未配置只读 Token / Token 无权访问）"
+                "检查更新失败：未找到 Release（仓库可能尚无 Release，或仓库不可访问/需要认证）"
             )
         if status in (401, 403):
             return UpdateError(
-                f"检查更新失败：访问私有仓库被拒绝（HTTP {status}，请检查内置只读 Token 权限）"
+                f"检查更新失败：访问更新源被拒绝（HTTP {status}，公开仓库无需 Token；若配置了私有仓库 Token 请检查权限）"
             )
         if status == 429:
             return UpdateError("检查更新失败：GitHub API 请求过于频繁，请稍后重试")
     if context == "feed" and status == 404:
-        return UpdateError("检查更新失败：离线更新源缺少 latest.json 或资产文件（HTTP 404）")
+        return UpdateError("检查更新失败：更新源缺少 latest.json 或资产文件（HTTP 404）")
     suffix = f"（{detail}）" if detail else ""
     return UpdateError(f"检查更新失败：更新源返回 HTTP {status}{suffix}")
 
@@ -615,6 +615,27 @@ def _fetch_feed_payload(cfg: UpdateConfig) -> tuple[dict[str, Any], FeedSource]:
         )
     owner = urllib.parse.quote(cfg.repo_owner, safe="")
     repo = urllib.parse.quote(cfg.repo_name, safe="")
+    if not cfg.token and cfg.api_base.rstrip("/") == DEFAULT_API_BASE:
+        latest_url = f"https://github.com/{owner}/{repo}/releases/latest/download/latest.json"
+        raw = _http_get_bytes(
+            latest_url,
+            headers={"Accept": "application/json"},
+            token="",
+            context="feed",
+            limit=MAX_FEED_BYTES,
+            timeout=20.0,
+        )
+        payload = _parse_json(raw, "更新清单 latest.json")
+        if not isinstance(payload, dict):
+            raise UpdateError("更新清单 latest.json 不是 JSON 对象")
+        raw_version = payload.get("version")
+        if not isinstance(raw_version, str) or not raw_version.strip():
+            raise UpdateError("更新清单缺少 version")
+        version = normalize_version(raw_version)
+        return payload, FeedSource(
+            kind="http",
+            root=f"https://github.com/{owner}/{repo}/releases/download/v{version}/",
+        )
     release_url = f"{cfg.api_base}/repos/{owner}/{repo}/releases/latest"
     headers = {
         "Accept": "application/vnd.github+json",
@@ -714,6 +735,7 @@ class UpdateService:
         logger: Callable[[str], None] | None = None,
         clock: Callable[[], float] = time.time,
         sleep_fn: Callable[[float], None] = time.sleep,
+        auto_check_enabled: bool = True,
     ) -> None:
         self.current_version = normalize_version(current_version)
         self._public_key_hex = public_key_hex
@@ -727,6 +749,8 @@ class UpdateService:
         self._work_lock = threading.Lock()
         self._scheduler_lock = threading.Lock()
         self._scheduler_started = False
+        with self._scheduler_lock:
+            self._auto_check_enabled = bool(auto_check_enabled)
         self._last_checked = self._load_last_checked()
         self._dismissed_version: str | None = None
         self._pending_on_exit = False
@@ -776,6 +800,7 @@ class UpdateService:
         data = dict(self._state)
         data["current_version"] = self.current_version
         data["last_checked"] = int(self._last_checked)
+        data["frozen"] = bool(getattr(sys, "frozen", False))
         data["dismissed"] = bool(
             self._dismissed_version
             and self._dismissed_version == data.get("version")
@@ -790,6 +815,16 @@ class UpdateService:
     def snapshot(self) -> dict[str, Any]:
         with self._state_lock:
             return self._snapshot_locked()
+
+    def _is_auto_check_enabled(self) -> bool:
+        with self._scheduler_lock:
+            return self._auto_check_enabled
+
+    def set_auto_check_enabled(self, enabled: bool) -> None:
+        value = bool(enabled)
+        with self._scheduler_lock:
+            self._auto_check_enabled = value
+        self._log(f"启动自动检查更新已{'开启' if value else '关闭'}")
 
     def _update_state(self, **fields: Any) -> None:
         with self._state_lock:
@@ -1025,10 +1060,14 @@ class UpdateService:
             self._scheduler_started = True
 
         def runner() -> None:
+            if not self._is_auto_check_enabled():
+                return
             try:
                 self._sleep(max(0.0, float(delay)))
             except Exception:
                 pass
+            if not self._is_auto_check_enabled():
+                return
             try:
                 self.check(force=False)
             except Exception as exc:

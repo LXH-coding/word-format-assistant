@@ -163,6 +163,7 @@ def test_skip_pyinstaller_builds_ascii_artifacts_and_self_checks(
             "--version",
             "9.9.9",
             "--skip-pyinstaller",
+            "--skip-installer",
             "--exe",
             str(exe),
             "--out-dir",
@@ -193,6 +194,7 @@ def test_skip_pyinstaller_builds_ascii_artifacts_and_self_checks(
             "--version",
             "9.9.9",
             "--skip-pyinstaller",
+            "--skip-installer",
             "--exe",
             str(asset),
             "--out-dir",
@@ -230,6 +232,7 @@ def test_publish_dry_run_prints_commands_without_calling_gh(
             "测试发布",
             "--draft",
             "--dry-run",
+            "--allow-mismatch",
         ]
     )
     output = capsys.readouterr().out
@@ -314,6 +317,7 @@ def test_publish_script_cli_dry_run(tmp_path: Path) -> None:
             "--notes",
             "CLI dry-run",
             "--dry-run",
+            "--allow-mismatch",
         ],
         cwd=str(ROOT),
         capture_output=True,
