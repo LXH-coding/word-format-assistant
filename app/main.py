@@ -22,6 +22,8 @@ SIDEBAR_WIDTH = 248
 _SETTINGS_LOCK = threading.RLock()
 
 _SWP_NOZORDER = 0x0004
+_SWP_NOSIZE = 0x0001
+_SWP_NOMOVE = 0x0002
 _SWP_NOACTIVATE = 0x0010
 _SPI_GETWORKAREA = 0x0030
 _MONITOR_DEFAULTTONEAREST = 2
@@ -844,9 +846,29 @@ class Api:
 
     def set_on_top(self, on_top: bool) -> dict[str, Any]:
         try:
-            if self._window is not None:
+            from app.com.connect import OfficeError
+
+            on_top = bool(on_top)
+            hwnd = self._owner_hwnd() if (os.name == "nt" and self._window is not None) else 0
+            if hwnd:
+                # pywebview 的 window.on_top 在非 UI 线程直接改 WinForms TopMost 会阻塞死锁，
+                # 改用 Win32 SetWindowPos，并仅更新内部属性供退出持久化读取。
+                user32 = ctypes.windll.user32
+                ok = user32.SetWindowPos(
+                    wintypes.HWND(hwnd),
+                    wintypes.HWND(-1 if on_top else -2),
+                    0,
+                    0,
+                    0,
+                    0,
+                    _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOACTIVATE,
+                )
+                if not ok:
+                    raise OfficeError("调整窗口置顶失败")
+                self._window._Window__on_top = on_top
+            elif self._window is not None:
                 self._window.on_top = bool(on_top)
-            _update_settings({"on_top": bool(on_top)})
+            _update_settings({"on_top": on_top})
             return {"ok": True}
         except Exception as exc:
             return self._handle_error(exc, "切换置顶")

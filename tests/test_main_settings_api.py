@@ -279,6 +279,59 @@ def test_update_settings_set_on_top_and_save_last_preset_merge_keys() -> None:
     assert not list(path.parent.glob("*.tmp"))
 
 
+def test_set_on_top_win32_uses_setwindowpos_without_touching_window_on_top_setter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[int, int, int]] = []
+
+    class FakeUser32:
+        def SetWindowPos(self, hwnd, insert_after, x, y, cx, cy, flags):
+            hwnd_val = hwnd.value if hasattr(hwnd, "value") else int(hwnd)
+            after_val = insert_after.value if hasattr(insert_after, "value") else int(insert_after)
+            calls.append((int(hwnd_val), int(after_val), int(flags)))
+            return 1
+
+    import ctypes
+
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(user32=FakeUser32()))
+
+    class FakeNativeWindow:
+        def __init__(self) -> None:
+            self.width = 380
+            self.height = 760
+            self.x = 600
+            self.y = 100
+            self.setter_calls = 0
+            self._Window__on_top = True
+            self.native = SimpleNamespace(Handle=SimpleNamespace(ToInt32=lambda: 12345))
+
+        @property
+        def on_top(self) -> bool:
+            return self._Window__on_top
+
+        @on_top.setter
+        def on_top(self, value: bool) -> None:
+            self.setter_calls += 1
+            raise AssertionError("Win32 path must not call pywebview on_top setter")
+
+    window = FakeNativeWindow()
+    api = Api()
+    api.bind_window(window)
+
+    assert api.set_on_top(False) == {"ok": True}
+    assert window.on_top is False
+    assert window.setter_calls == 0
+    assert len(calls) == 1 and calls[0][0] == 12345
+    assert calls[0][1] == ctypes.c_void_p(-2).value
+
+    assert api.set_on_top(True) == {"ok": True}
+    assert window.on_top is True
+    assert calls[-1][1] == ctypes.c_void_p(-1).value
+    saved = json.loads(settings_path().read_text(encoding="utf-8"))
+    assert saved["on_top"] is True
+
+
 def test_update_settings_concurrent_writers_keep_both_keys() -> None:
     barrier = threading.Barrier(2)
 
