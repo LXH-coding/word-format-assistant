@@ -357,6 +357,11 @@ def apply_to_open_doc(
         modified_tables = 0
         modified_hf = 0
 
+        try:
+            retry(lambda: doc.Activate(), action="激活目标文档")
+        except Exception as exc:
+            warnings.append(f"激活目标文档窗口失败，Ctrl+Z 撤销分组可能不完整：{exc}")
+
         old_screen = True
         try:
             old_screen = bool(app.ScreenUpdating)
