@@ -17,10 +17,28 @@ from app.version import __version__
 
 logger = logging.getLogger("word_format_assistant")
 
+COLLAPSED_OUTER_WIDTH = 380
+SIDEBAR_WIDTH = 248
+_SETTINGS_LOCK = threading.RLock()
+
+_SWP_NOZORDER = 0x0004
+_SWP_NOACTIVATE = 0x0010
+_SPI_GETWORKAREA = 0x0030
+_MONITOR_DEFAULTTONEAREST = 2
+
 OFN_PATHMUSTEXIST = 0x00000800
 OFN_FILEMUSTEXIST = 0x00001000
 OFN_NOCHANGEDIR = 0x00000008
 OFN_OVERWRITEPROMPT = 0x00000002
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
 
 
 class OPENFILENAMEW(ctypes.Structure):
@@ -145,29 +163,129 @@ def _pick_folder_dialog(title: str, owner_hwnd: int = 0) -> str:
 
 def load_settings() -> dict[str, Any]:
     path = settings_path()
-    try:
-        if path.is_file():
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return data
-    except Exception as exc:
-        logger.warning("读取设置失败：%s", exc)
+    with _SETTINGS_LOCK:
+        try:
+            if path.is_file():
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+        except Exception as exc:
+            logger.warning("读取设置失败：%s", exc)
     return {}
 
 
 def save_settings(data: dict[str, Any]) -> None:
     path = settings_path()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception as exc:
-        logger.warning("保存设置失败：%s", exc)
+    tmp_path: Path | None = None
+    with _SETTINGS_LOCK:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp_path, path)
+        except Exception as exc:
+            logger.warning("保存设置失败：%s", exc)
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+
+def _update_settings(patch: dict[str, Any]) -> dict[str, Any]:
+    with _SETTINGS_LOCK:
+        data = load_settings()
+        data.update(patch)
+        save_settings(data)
+        return data
 
 
 def _ui_index_path() -> Path:
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
         return Path(sys._MEIPASS) / "app" / "ui" / "dist" / "index.html"
     return Path(__file__).resolve().parent / "ui" / "dist" / "index.html"
+
+
+def _compute_sidebar_bounds(
+    left: int,
+    top: int,
+    right: int,
+    bottom: int,
+    scale: float,
+    open_flag: bool,
+    base_bounds: tuple[int, int, int, int] | None,
+    work_left: int = 0,
+) -> tuple[int, int, int, int]:
+    if open_flag:
+        base_width = (base_bounds[2] - base_bounds[0]) if base_bounds else (right - left)
+        anchor_right = base_bounds[2] if base_bounds else right
+        delta = int(round(SIDEBAR_WIDTH * scale))
+        new_width = base_width + delta
+        new_left = anchor_right - new_width
+        if new_left < work_left:
+            new_left = work_left
+        new_top = base_bounds[1] if base_bounds else top
+        base_height = (base_bounds[3] - base_bounds[1]) if base_bounds else (bottom - top)
+        new_bottom = new_top + base_height
+        return (new_left, new_top, new_left + new_width, new_bottom)
+
+    if base_bounds:
+        base_left, base_top, base_right, base_bottom = base_bounds
+        if base_left < work_left:
+            shift = work_left - base_left
+            return (base_left + shift, base_top, base_right + shift, base_bottom)
+        return base_bounds
+    base_width = int(round(COLLAPSED_OUTER_WIDTH * scale))
+    new_left = max(work_left, right - base_width)
+    return (new_left, top, new_left + base_width, bottom)
+
+
+def _work_area_left(user32: Any, hwnd: int) -> int:
+    try:
+        monitor_from_window = user32.MonitorFromWindow
+        monitor_from_window.argtypes = [wintypes.HWND, wintypes.DWORD]
+        monitor_from_window.restype = wintypes.HANDLE
+        monitor = monitor_from_window(wintypes.HWND(hwnd), _MONITOR_DEFAULTTONEAREST)
+        if monitor:
+            info = _MONITORINFO()
+            info.cbSize = ctypes.sizeof(_MONITORINFO)
+            get_monitor_info = user32.GetMonitorInfoW
+            get_monitor_info.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MONITORINFO)]
+            get_monitor_info.restype = wintypes.BOOL
+            if get_monitor_info(wintypes.HANDLE(monitor), ctypes.byref(info)):
+                return int(info.rcWork.left)
+    except Exception:
+        pass
+    try:
+        rect = wintypes.RECT()
+        if user32.SystemParametersInfoW(_SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
+            return int(rect.left)
+    except Exception:
+        pass
+    return 0
+
+
+def _app_icon_path() -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS) / "scripts" / "app.ico"
+    return Path(__file__).resolve().parent.parent / "scripts" / "app.ico"
+
+
+def _persist_window_state(window: Any, api: Any = None) -> None:
+    window_x = int(window.x)
+    if api is not None and bool(getattr(api, "_sidebar_open", False)):
+        collapsed_x = getattr(api, "_collapsed_logical_x", None)
+        if collapsed_x is not None:
+            window_x = int(collapsed_x)
+    _update_settings(
+        {
+            "window_width": COLLAPSED_OUTER_WIDTH,
+            "window_height": int(window.height),
+            "window_x": window_x,
+            "window_y": int(window.y),
+            "on_top": bool(window.on_top),
+        }
+    )
 
 
 class Api:
@@ -177,6 +295,12 @@ class Api:
         self._batch_lock = threading.Lock()
         self._batches: dict[str, dict[str, Any]] = {}
         self._active_write_batch: str | None = None
+        self._sidebar_open = False
+        self._collapsed_bounds: tuple[int, int, int, int] | None = None
+        self._collapsed_logical_x: int | None = None
+        self._window_op_lock = threading.Lock()
+        self._fallback_base_x: int | None = None
+        self._fallback_base_width: int | None = None
 
     def bind_window(self, window: Any) -> None:
         self._window = window
@@ -582,31 +706,262 @@ class Api:
         except Exception as exc:
             return self._handle_error(exc, "保存自定义预设")
 
-    def set_expanded(self, expanded: bool) -> dict[str, Any]:
+    def _logical_window_x(self) -> int | None:
         try:
-            if self._window is not None:
-                height = int(self._window.height)
-                self._window.resize(720 if expanded else 380, height)
-            return {"ok": True}
+            return int(self._window.x)
+        except Exception:
+            return None
+
+    def _window_scale(self, user32: Any, hwnd: int) -> float:
+        dpi = 0
+        try:
+            get_dpi = user32.GetDpiForWindow
+            get_dpi.argtypes = [wintypes.HWND]
+            get_dpi.restype = wintypes.UINT
+            dpi = int(get_dpi(wintypes.HWND(hwnd)))
+        except Exception:
+            dpi = 0
+        if dpi <= 0:
+            try:
+                dpi = int(round(float(getattr(self._window.native, "_scale", 1.0)) * 96))
+            except Exception:
+                dpi = 96
+        if dpi <= 0:
+            dpi = 96
+        return dpi / 96.0
+
+    def _apply_sidebar_win32(self, hwnd: int, open_flag: bool) -> None:
+        from app.com.connect import OfficeError
+
+        user32 = ctypes.windll.user32
+        rect = wintypes.RECT()
+        try:
+            get_rect = user32.GetWindowRect
+            get_rect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+            get_rect.restype = wintypes.BOOL
+            rect_ok = get_rect(wintypes.HWND(hwnd), ctypes.byref(rect))
         except Exception as exc:
-            return self._handle_error(exc, "调整窗口宽度")
+            raise OfficeError(f"读取窗口位置失败：{exc}") from exc
+        if not rect_ok:
+            raise OfficeError("读取窗口位置失败")
+        current = (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+        scale = self._window_scale(user32, hwnd)
+        work_left = _work_area_left(user32, hwnd)
+        if open_flag and not self._sidebar_open:
+            self._collapsed_bounds = current
+            self._collapsed_logical_x = self._logical_window_x()
+        target = _compute_sidebar_bounds(
+            current[0],
+            current[1],
+            current[2],
+            current[3],
+            scale,
+            open_flag,
+            self._collapsed_bounds,
+            work_left,
+        )
+        try:
+            set_pos = user32.SetWindowPos
+            set_pos.argtypes = [
+                wintypes.HWND,
+                wintypes.HWND,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                wintypes.UINT,
+            ]
+            set_pos.restype = wintypes.BOOL
+            moved = set_pos(
+                wintypes.HWND(hwnd),
+                None,
+                int(target[0]),
+                int(target[1]),
+                int(target[2] - target[0]),
+                int(target[3] - target[1]),
+                _SWP_NOZORDER | _SWP_NOACTIVATE,
+            )
+        except Exception as exc:
+            raise OfficeError(f"调整窗口大小失败：{exc}") from exc
+        if not moved:
+            raise OfficeError("调整窗口大小失败")
+        self._sidebar_open = open_flag
+        if not open_flag:
+            self._collapsed_bounds = None
+            self._collapsed_logical_x = None
+
+    def _apply_sidebar_fallback(self, window: Any, open_flag: bool) -> None:
+        width = int(window.width)
+        height = int(window.height)
+        x = int(window.x)
+        y = int(window.y)
+        if open_flag:
+            if self._sidebar_open and self._fallback_base_x is not None:
+                base_x = self._fallback_base_x
+                base_width = int(self._fallback_base_width or COLLAPSED_OUTER_WIDTH)
+            else:
+                base_x = x
+                base_width = width
+            target_width = base_width + SIDEBAR_WIDTH
+            target_x = base_x - SIDEBAR_WIDTH
+            window.resize(target_width, height)
+            window.move(target_x, y)
+            self._fallback_base_x = base_x
+            self._fallback_base_width = base_width
+            self._collapsed_logical_x = base_x
+            self._sidebar_open = True
+        else:
+            if self._fallback_base_x is not None:
+                base_x = self._fallback_base_x
+                base_width = int(self._fallback_base_width or COLLAPSED_OUTER_WIDTH)
+            else:
+                base_width = COLLAPSED_OUTER_WIDTH
+                base_x = x + width - base_width
+            window.resize(base_width, height)
+            window.move(base_x, y)
+            self._sidebar_open = False
+            self._collapsed_bounds = None
+            self._collapsed_logical_x = None
+            self._fallback_base_x = None
+            self._fallback_base_width = None
+
+    def set_sidebar_open(self, open_flag: bool) -> dict[str, Any]:
+        try:
+            open_flag = bool(open_flag)
+            with self._window_op_lock:
+                window = self._window
+                if window is None:
+                    self._sidebar_open = open_flag
+                    return {"ok": True}
+                hwnd = self._owner_hwnd()
+                if os.name == "nt" and hwnd:
+                    self._apply_sidebar_win32(hwnd, open_flag)
+                else:
+                    self._apply_sidebar_fallback(window, open_flag)
+                return {"ok": True, "sidebar_open": self._sidebar_open}
+        except Exception as exc:
+            return self._handle_error(exc, "调整设置侧栏")
 
     def set_on_top(self, on_top: bool) -> dict[str, Any]:
         try:
             if self._window is not None:
                 self._window.on_top = bool(on_top)
-            settings = load_settings()
-            settings["on_top"] = bool(on_top)
-            save_settings(settings)
+            _update_settings({"on_top": bool(on_top)})
             return {"ok": True}
         except Exception as exc:
             return self._handle_error(exc, "切换置顶")
 
     def save_last_preset(self, preset_id: str) -> dict[str, Any]:
-        settings = load_settings()
-        settings["last_preset"] = preset_id
-        save_settings(settings)
-        return {"ok": True}
+        try:
+            _update_settings({"last_preset": preset_id})
+            return {"ok": True}
+        except Exception as exc:
+            return self._handle_error(exc, "保存最近预设")
+
+    def get_settings_overview(self) -> dict[str, Any]:
+        try:
+            from app.paths import backups_dir, custom_presets_dir, logs_dir
+
+            settings = load_settings()
+            bdir = backups_dir()
+            count = 0
+            total_bytes = 0
+            if bdir.is_dir():
+                for item in bdir.rglob("*"):
+                    try:
+                        if not item.is_file():
+                            continue
+                        size = item.stat().st_size
+                    except OSError:
+                        continue
+                    count += 1
+                    total_bytes += int(size)
+            return {
+                "ok": True,
+                "settings": {
+                    "on_top": bool(settings.get("on_top", True)),
+                    "auto_check_update": bool(settings.get("auto_check_update", True)),
+                },
+                "backup": {"count": count, "total_bytes": total_bytes, "path": str(bdir)},
+                "paths": {
+                    "presets_dir": str(custom_presets_dir()),
+                    "backups_dir": str(bdir),
+                    "logs_dir": str(logs_dir()),
+                },
+                "version": __version__,
+                "publisher": "LXH",
+                "repo_url": "https://github.com/LXH-coding/word-format-assistant",
+                "frozen": bool(getattr(sys, "frozen", False)),
+            }
+        except Exception as exc:
+            return self._handle_error(exc, "读取设置概览")
+
+    def set_auto_check_update(self, enabled: bool) -> dict[str, Any]:
+        try:
+            enabled = bool(enabled)
+            _update_settings({"auto_check_update": enabled})
+            from app.update.client import get_update_service
+
+            service = get_update_service()
+            if hasattr(service, "set_auto_check_enabled"):
+                service.set_auto_check_enabled(enabled)
+            return {"ok": True, "auto_check_update": enabled}
+        except Exception as exc:
+            return self._handle_error(exc, "切换自动检查更新")
+
+    def delete_custom_preset(self, preset_id: str) -> dict[str, Any]:
+        try:
+            from app.paths import custom_presets_dir
+            from app.rules.spec import list_presets, presets_dir
+
+            if (
+                not isinstance(preset_id, str)
+                or not preset_id
+                or preset_id in (".", "..")
+                or "/" in preset_id
+                or "\\" in preset_id
+                or Path(preset_id).name != preset_id
+            ):
+                raise ValueError("预设标识无效")
+            if any(item["id"] == preset_id and item["builtin"] for item in list_presets()) or (
+                presets_dir() / f"{preset_id}.yaml"
+            ).is_file():
+                raise ValueError(f"内置预设「{preset_id}」不能删除")
+            custom_dir = custom_presets_dir()
+            resolved_custom = custom_dir.resolve()
+            targets: list[Path] = []
+            for suffix in (".yaml", ".yml"):
+                candidate = custom_dir / f"{preset_id}{suffix}"
+                try:
+                    if candidate.is_file() and candidate.resolve().parent == resolved_custom:
+                        targets.append(candidate)
+                except OSError:
+                    continue
+            if not targets:
+                raise ValueError(f"找不到自定义预设「{preset_id}」")
+            for target in targets:
+                target.unlink()
+            return {"ok": True, "presets": list_presets()}
+        except Exception as exc:
+            return self._handle_error(exc, "删除自定义预设")
+
+    def open_data_dir(self, kind: str) -> dict[str, Any]:
+        try:
+            from app.paths import backups_dir, custom_presets_dir, logs_dir
+
+            mapping = {
+                "presets": custom_presets_dir,
+                "backups": backups_dir,
+                "logs": logs_dir,
+            }
+            if kind not in mapping:
+                raise ValueError(f"不支持的目录类型：{kind}")
+            target = mapping[kind]()
+            target.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(target))
+            return {"ok": True, "path": str(target)}
+        except Exception as exc:
+            return self._handle_error(exc, "打开数据目录")
 
     def get_update_state(self) -> dict[str, Any]:
         try:
@@ -720,9 +1075,8 @@ def main() -> int:
     import webview
 
     settings = load_settings()
-    width = int(settings.get("window_width") or 380)
+    width = COLLAPSED_OUTER_WIDTH
     height = int(settings.get("window_height") or 760)
-    width = max(360, min(width, 1400))
     height = max(520, min(height, 1400))
     x = settings.get("window_x")
     y = settings.get("window_y")
@@ -753,17 +1107,7 @@ def main() -> int:
 
     def on_closing() -> None:
         try:
-            data = load_settings()
-            data.update(
-                {
-                    "window_width": int(window.width),
-                    "window_height": int(window.height),
-                    "window_x": int(window.x),
-                    "window_y": int(window.y),
-                    "on_top": bool(window.on_top),
-                }
-            )
-            save_settings(data)
+            _persist_window_state(window, api)
         except Exception as exc:
             logger.warning("退出时保存窗口位置失败：%s", exc)
         try:
@@ -777,12 +1121,23 @@ def main() -> int:
     try:
         from app.update.client import get_update_service
 
-        get_update_service().start_background_check()
+        service = get_update_service()
+        auto_check = bool(settings.get("auto_check_update", True))
+        if hasattr(service, "set_auto_check_enabled"):
+            service.set_auto_check_enabled(auto_check)
+        service.start_background_check()
     except Exception as exc:
         logger.warning("启动后台更新检查失败：%s", exc)
 
+    start_options: dict[str, Any] = {
+        "gui": "edgechromium",
+        "debug": os.environ.get("WFA_DEBUG") == "1",
+    }
+    icon_path = _app_icon_path()
+    if icon_path.is_file():
+        start_options["icon"] = str(icon_path)
     try:
-        webview.start(gui="edgechromium", debug=os.environ.get("WFA_DEBUG") == "1")
+        webview.start(**start_options)
     except Exception as exc:
         logger.exception("WebView2 界面启动失败")
         print(

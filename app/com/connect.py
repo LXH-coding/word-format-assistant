@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import subprocess
 import threading
 import time
 import winreg
@@ -15,6 +16,13 @@ import win32com.client.dynamic as dynamic
 BUSY_HRESULTS = {-2147418111, -2147417846}
 GA_ROOT = 2
 GW_HWNDNEXT = 2
+WORD_START_TIMEOUT_SECONDS = 30.0
+WORD_START_POLL_INTERVAL_SECONDS = 0.4
+_WINWORD_APP_PATHS_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\Winword.exe"
+_WINWORD_FALLBACK_PATHS = (
+    r"C:\Program Files\Microsoft Office\Root\Office16\WINWORD.EXE",
+    r"C:\Program Files (x86)\Microsoft Office\Root\Office16\WINWORD.EXE",
+)
 
 _user32 = ctypes.windll.user32 if os.name == "nt" else None
 _tls = threading.local()
@@ -133,6 +141,28 @@ def _doc_root_hwnd(doc: Any) -> int:
         return 0
 
 
+def _is_supported_document(doc: Any, full_name: str, name: str, hwnd: int) -> bool:
+    if not hwnd:
+        return False
+    try:
+        doc_type = int(doc.Type)
+    except Exception:
+        doc_type = 0
+    if doc_type != 0:
+        return False
+    template_suffixes = (".dot", ".dotm", ".dotx", ".wiz")
+    for value in (full_name, name):
+        lowered = str(value or "").strip().lower()
+        if not lowered:
+            continue
+        if lowered.endswith(template_suffixes):
+            return False
+        basename = lowered.replace("\\", "/").rsplit("/", 1)[-1]
+        if basename in ("normal.dotm", "normal.dot", "normal.dotx"):
+            return False
+    return True
+
+
 def _discover() -> list[tuple[dict[str, Any], Any, Any]]:
     found: list[tuple[dict[str, Any], Any, Any]] = []
 
@@ -144,6 +174,9 @@ def _discover() -> list[tuple[dict[str, Any], Any, Any]]:
             name = str(retry(lambda: doc.Name, timeout=5, action="读取文档名") or full_name)
             if not full_name:
                 full_name = name
+            hwnd = _doc_root_hwnd(doc)
+            if not _is_supported_document(doc, full_name, name, hwnd):
+                return
             doc_path = str(retry(lambda: doc.Path, timeout=5, action="读取文档目录") or "")
             saved = bool(retry(lambda: doc.Saved, timeout=5, action="读取保存状态"))
             real_app = doc.Application
@@ -152,7 +185,6 @@ def _discover() -> list[tuple[dict[str, Any], Any, Any]]:
             app_path = str(retry(lambda: app.Path, timeout=5, action="读取程序路径") or "")
         except Exception:
             return
-        hwnd = _doc_root_hwnd(doc)
         pid = hwnd_pid(hwnd)
         full_norm = os.path.normcase(full_name)
         for _, _, existing_doc in found:
@@ -292,7 +324,108 @@ def _local_server_command(progid: str) -> str:
         return ""
 
 
+def _clean_winword_candidate(raw: str) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    exe_index = text.lower().find(".exe")
+    if exe_index != -1:
+        text = text[: exe_index + 4]
+    return text.strip().strip('"').strip()
+
+
+def _winword_app_path_candidates() -> list[str]:
+    access_flags: list[int] = []
+    for flag_name in ("KEY_WOW64_64KEY", "KEY_WOW64_32KEY"):
+        flag = getattr(winreg, flag_name, 0)
+        access = winreg.KEY_READ | flag
+        if access not in access_flags:
+            access_flags.append(access)
+    if winreg.KEY_READ not in access_flags:
+        access_flags.append(winreg.KEY_READ)
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for access in access_flags:
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _WINWORD_APP_PATHS_KEY, 0, access) as key:
+                raw_value, _ = winreg.QueryValueEx(key, "")
+        except OSError:
+            continue
+        candidate = _clean_winword_candidate(str(raw_value or ""))
+        if not candidate:
+            continue
+        norm = os.path.normcase(candidate)
+        if norm in seen:
+            continue
+        seen.add(norm)
+        candidates.append(candidate)
+    return candidates
+
+
+def find_winword_exe() -> str:
+    candidates = [*_winword_app_path_candidates(), *_WINWORD_FALLBACK_PATHS]
+    seen: set[str] = set()
+    for raw in candidates:
+        candidate = _clean_winword_candidate(raw)
+        if not candidate:
+            continue
+        norm = os.path.normcase(candidate)
+        if norm in seen:
+            continue
+        seen.add(norm)
+        try:
+            if os.path.isfile(candidate):
+                return os.path.abspath(candidate)
+        except OSError:
+            continue
+    raise OfficeError(
+        "未找到 Microsoft Word 主程序 WINWORD.EXE（App Paths 与常见安装目录均未找到），无法直连启动真实 Word"
+    )
+
+
+def _should_start_real_word(expect_kind: str | None, progid: str | None) -> bool:
+    if progid == "KWPS.Application":
+        return False
+    if expect_kind == "word":
+        return True
+    return expect_kind is None and progid in (None, "Word.Application")
+
+
+def _find_word_document(target_norm: str) -> tuple[Any, Any] | None:
+    for info, app, doc in _discover():
+        if info.get("kind") != "word":
+            continue
+        if os.path.normcase(str(info.get("full_name") or "")) == target_norm:
+            return app, doc
+    return None
+
+
 def start(path: str | None = None, expect_kind: str | None = None, progid: str | None = None) -> tuple[Any, Any]:
+    if _should_start_real_word(expect_kind, progid):
+        if not path:
+            raise OfficeError("直连启动真实 Microsoft Word 需要指定要打开的 .docx 文档路径")
+        full_path = os.path.abspath(path)
+        if not os.path.isfile(full_path):
+            raise OfficeError(f"要打开的文档不存在：{full_path}")
+        winword = find_winword_exe()
+        target_norm = os.path.normcase(full_path)
+        try:
+            subprocess.Popen([winword, full_path], close_fds=True)
+        except OSError as exc:
+            raise OfficeError(f"启动真实 Microsoft Word 失败：{exc}") from exc
+        deadline = time.monotonic() + WORD_START_TIMEOUT_SECONDS
+        with com_apartment():
+            while True:
+                try:
+                    found = _find_word_document(target_norm)
+                except OfficeError:
+                    found = None
+                if found is not None:
+                    return found
+                if time.monotonic() >= deadline:
+                    raise OfficeError(f"启动真实 Microsoft Word 并打开文档超时：{full_path}")
+                time.sleep(WORD_START_POLL_INTERVAL_SECONDS)
+
     if progid is None:
         progid = "KWPS.Application" if expect_kind == "wps" else "Word.Application"
     server_cmd = _local_server_command(progid)
