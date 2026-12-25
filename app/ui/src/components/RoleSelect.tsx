@@ -44,10 +44,12 @@ export default function RoleSelect({
       onClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => event.stopPropagation()}
       onChange={(event) => onChange(event.target.value)}
-      className={`shrink-0 rounded-md border bg-white text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 disabled:cursor-not-allowed disabled:opacity-50 ${
-        tone === 'amber' ? 'border-amber-300' : 'border-slate-200'
+      className={`shrink-0 rounded-lg border outline-none transition disabled:cursor-not-allowed disabled:opacity-50 ${
+        tone === 'amber'
+          ? 'border-amber-300/80 bg-amber-50/60 text-amber-900 focus:border-amber-400 focus:ring-2 focus:ring-amber-500/15'
+          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15'
       } ${
-        compact ? 'h-7 w-[88px] px-1.5 text-[11px]' : 'h-8 w-full px-2 text-[11.5px]'
+        compact ? 'h-7 w-[92px] px-2 text-[10.5px]' : 'h-8 w-full px-2.5 text-[11.5px]'
       } ${className}`}
     >
       {!known && <option value={value}>{value || '未映射（沿用预设）'}</option>}

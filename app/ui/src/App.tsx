@@ -687,15 +687,15 @@ export default function App() {
   };
 
   const homeHeader = (
-    <div className="px-3 py-2">
+    <div className="px-4 py-2">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-2">
           <img
             src={logoUrl}
             alt="Word 排版助手"
-            className="h-6 w-6 shrink-0 rounded-md"
+            className="h-7 w-7 shrink-0 rounded-lg"
           />
-          <span className="truncate text-[12.5px] font-semibold tracking-tight text-slate-900">
+          <span className="truncate text-[13px] font-semibold tracking-tight text-slate-900">
             Word 排版助手
           </span>
         </div>
@@ -711,14 +711,14 @@ export default function App() {
         </div>
       </div>
 
-      <div className="mt-1.5 flex items-center gap-1.5">
+      <div className="mt-2 flex items-center gap-1.5">
         <select
           data-testid="doc-select"
           aria-label="目标文档"
           value={docKey}
           disabled={busy}
           onChange={(event) => handleSelectDoc(event.target.value)}
-          className="h-8 min-w-0 flex-1 rounded-md border border-slate-200 bg-slate-50/70 px-2 text-[11.5px] text-slate-700 outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/15 disabled:opacity-60"
+          className="control-field h-8 min-w-0 flex-1 px-2.5 text-[11.5px] text-slate-700 outline-none disabled:bg-slate-50 disabled:opacity-60"
         >
           {docs.length === 0 && <option value="">未发现已打开的文档</option>}
           {docs.map((doc) => (
@@ -737,20 +737,20 @@ export default function App() {
           title="刷新文档列表"
           disabled={busy || refreshing}
           onClick={() => void refreshDocs(true)}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 transition hover:bg-slate-50 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
         >
           {refreshing ? <Spinner className="h-3.5 w-3.5" /> : <IconRefresh className="h-3.5 w-3.5" />}
         </button>
       </div>
 
-      <div className="mt-1.5 flex items-center gap-1.5">
+      <div className="mt-2 flex items-center gap-1.5">
         <select
           data-testid="preset-select"
           aria-label="格式预设"
           value={presetId}
           disabled={busy}
           onChange={(event) => handleSelectPreset(event.target.value)}
-          className="h-8 min-w-0 flex-1 rounded-md border border-slate-200 bg-slate-50/70 px-2 text-[11.5px] text-slate-700 outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/15 disabled:opacity-60"
+          className="control-field h-8 min-w-0 flex-1 px-2.5 text-[11.5px] text-slate-700 outline-none disabled:bg-slate-50 disabled:opacity-60"
         >
           {presets.length === 0 && <option value="">未发现可用预设</option>}
           {presets.map((preset) => (
@@ -762,7 +762,7 @@ export default function App() {
         </select>
         {currentPreset && (
           <span
-            className={`inline-flex h-6 shrink-0 items-center rounded-md px-1.5 text-[9.5px] font-medium ${
+            className={`inline-flex h-6 shrink-0 items-center rounded-md px-2 text-[10.5px] font-medium ${
               currentPreset.builtin ? 'bg-slate-100 text-slate-600' : 'bg-blue-50 text-blue-700'
             }`}
           >
@@ -774,7 +774,7 @@ export default function App() {
   );
 
   const contextHeader = (
-    <div className="flex items-center gap-1.5 px-2.5 py-2">
+    <div className="flex items-center gap-1.5 px-4 py-2">
       <button
         type="button"
         data-testid="context-back"
@@ -782,15 +782,15 @@ export default function App() {
         title={backTitle}
         disabled={busy}
         onClick={handleContextBack}
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
       >
         <IconArrowLeft className="h-4 w-4" />
       </button>
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[12px] font-semibold text-slate-800" title={headerDocName}>
+        <div className="truncate text-[12.5px] font-semibold text-slate-900" title={headerDocName}>
           {headerDocName}
         </div>
-        <div className="mt-0.5 truncate text-[10px] text-slate-500" title={contextMeta}>
+        <div className="mt-0.5 truncate text-[10.5px] text-slate-500" title={contextMeta}>
           {contextMeta}
         </div>
       </div>
@@ -819,7 +819,7 @@ export default function App() {
               ? '请先选择格式预设'
               : '只读检查当前作用范围，不修改文档'
         }
-        className="inline-flex h-9 min-w-0 flex-1 max-w-[210px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-[12px] font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
+        className="inline-flex h-10 min-w-0 flex-1 max-w-[210px] items-center justify-center gap-1.5 rounded-[10px] border border-slate-200 bg-white px-3 text-[12px] font-semibold text-slate-700 shadow-[0_1px_2px_rgba(24,24,27,0.04)] transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
       >
         {busyAction === 'check' ? (
           <Spinner className="h-3.5 w-3.5" />
@@ -840,7 +840,7 @@ export default function App() {
               ? '请先选择格式预设'
               : `按「${scopeLabel(scope)}」范围生成将改清单`
         }
-        className="inline-flex h-9 min-w-0 flex-1 max-w-[210px] items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 text-[12px] font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+        className="inline-flex h-10 min-w-0 flex-1 max-w-[210px] items-center justify-center gap-1.5 rounded-[10px] bg-blue-600 px-3 text-[12px] font-semibold text-white shadow-[0_1px_2px_rgba(37,99,235,0.18)] transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
       >
         {busyAction === 'plan' ? (
           <Spinner className="h-3.5 w-3.5" />
@@ -859,7 +859,7 @@ export default function App() {
         data-testid="report-back"
         disabled={busy}
         onClick={handleCloseReport}
-        className="h-9 shrink-0 rounded-lg border border-slate-300 bg-white px-3 text-[11.5px] font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+        className="h-10 shrink-0 rounded-[10px] border border-slate-200 bg-white px-3 text-[12px] font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
       >
         返回
       </button>
@@ -868,7 +868,7 @@ export default function App() {
         data-testid="report-export"
         disabled={busy}
         onClick={() => void handleExportReport()}
-        className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-[11.5px] font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+        className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-[10px] border border-slate-200 bg-white px-3 text-[11.5px] font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
       >
         {busyAction === 'export' && <Spinner className="h-3.5 w-3.5" />}
         {busyAction === 'export' ? '导出中…' : '导出 JSON'}
@@ -885,7 +885,7 @@ export default function App() {
             ? '当前范围没有需要修复的内容'
             : '进入将改清单预览并确认'
         }
-        className="ml-auto inline-flex h-9 min-w-0 flex-1 max-w-[240px] items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 text-[11.5px] font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+        className="ml-auto inline-flex h-10 min-w-0 flex-1 max-w-[240px] items-center justify-center gap-1.5 rounded-[10px] bg-blue-600 px-3 text-[11.5px] font-semibold text-white shadow-[0_1px_2px_rgba(37,99,235,0.18)] transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
       >
         {busyAction === 'plan' && <Spinner className="h-3.5 w-3.5" />}
         {busyAction === 'plan' ? '生成预览中…' : reportSummary?.primaryLabel ?? '无需修复'}
@@ -901,7 +901,7 @@ export default function App() {
         disabled={busy}
         onClick={() => void handleCancelPlan()}
         title={planOrigin === 'report' ? '返回检查报告 (Esc)' : '取消并返回任务台 (Esc)'}
-        className="h-9 shrink-0 rounded-lg border border-slate-300 bg-white px-3 text-[11.5px] font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+        className="h-10 shrink-0 rounded-[10px] border border-slate-200 bg-white px-3 text-[12px] font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
       >
         {planOrigin === 'report' ? '返回报告' : '取消'}
       </button>
@@ -915,7 +915,7 @@ export default function App() {
             ? '当前范围内没有需要修改的内容'
             : '备份后应用修改（快捷键 Enter）'
         }
-        className="ml-auto inline-flex h-9 min-w-0 flex-1 max-w-[310px] items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 text-[11.5px] font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+        className="ml-auto inline-flex h-10 min-w-0 flex-1 max-w-[310px] items-center justify-center gap-1.5 rounded-[10px] bg-blue-600 px-3 text-[12px] font-semibold text-white shadow-[0_1px_2px_rgba(37,99,235,0.18)] transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
       >
         {busyAction === 'apply' && <Spinner className="h-3.5 w-3.5" />}
         {busyAction === 'apply'
@@ -924,7 +924,7 @@ export default function App() {
             ? '无需修改'
             : `确认应用（${confirmCount} 项）`}
         {!busy && !nothingToDo && (
-          <kbd className="ml-0.5 rounded border border-white/25 bg-white/15 px-1 font-mono text-[9.5px] font-normal">
+          <kbd className="ml-0.5 rounded border border-white/25 bg-white/15 px-1 font-mono text-[10.5px] font-normal">
             ↵
           </kbd>
         )}
@@ -939,7 +939,7 @@ export default function App() {
         data-testid="done-continue"
         disabled={busy}
         onClick={handleContinue}
-        className="inline-flex h-9 w-full max-w-[340px] items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 text-[12px] font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+        className="inline-flex h-10 w-full max-w-[340px] items-center justify-center gap-1.5 rounded-[10px] bg-blue-600 px-3 text-[12.5px] font-semibold text-white shadow-[0_1px_2px_rgba(37,99,235,0.18)] transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
       >
         <IconCheck className="h-4 w-4" />
         完成，继续处理其他文档
@@ -959,7 +959,7 @@ export default function App() {
 
   return (
     <div
-      className="flex h-screen w-screen flex-row overflow-hidden bg-slate-50 text-xs text-slate-800"
+      className="flex h-screen w-screen flex-row overflow-hidden bg-[#f6f6f7] text-xs text-slate-900"
       data-view={view}
       data-sidebar-open={sidebarOpen ? 'true' : 'false'}
     >
@@ -980,7 +980,7 @@ export default function App() {
       )}
 
       <div className="flex min-w-0 flex-1 flex-col h-full">
-        <header className="flex-none border-b border-slate-200 bg-white">
+        <header className="flex-none border-b border-slate-200/80 bg-white">
           {view === 'home' ? homeHeader : contextHeader}
         </header>
 
@@ -994,7 +994,7 @@ export default function App() {
           {view === 'home' && (
             <main
               data-testid="content-scroll"
-              className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+              className="min-h-0 flex-1 overflow-y-auto px-4 py-3"
             >
               <HomeView
                 ready={ready}
@@ -1015,7 +1015,7 @@ export default function App() {
           {view === 'report' && report && (
             <main
               data-testid="content-scroll"
-              className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+              className="min-h-0 flex-1 overflow-y-auto px-4 py-3"
             >
               <ReportView
                 report={report}
@@ -1045,19 +1045,19 @@ export default function App() {
           {view === 'done' && applyResult && (
             <main
               data-testid="content-scroll"
-              className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+              className="min-h-0 flex-1 overflow-y-auto px-4 py-3"
             >
               <DoneView result={applyResult} docName={headerDocName} runMeta={runMeta} />
             </main>
           )}
         </div>
 
-        <footer className="flex-none border-t border-slate-200 bg-white px-3 pb-2.5 pt-2 shadow-[0_-4px_12px_rgba(15,23,42,0.03)]">
+        <footer className="flex-none border-t border-slate-200/80 bg-white px-4 pb-2.5 pt-2 shadow-[0_-1px_2px_rgba(24,24,27,0.03)]">
           <div className="mx-auto w-full max-w-[680px]">
             {busy && busyLabel && (
               <div
                 aria-live="polite"
-                className="mb-1.5 flex items-center gap-1.5 text-[10.5px] text-blue-700"
+                className="mb-2 flex items-center gap-1.5 text-[11px] text-blue-700"
               >
                 <Spinner className="h-3 w-3" />
                 <span>{busyLabel}</span>
@@ -1121,10 +1121,10 @@ function HeaderIconButton({
       title={label}
       disabled={disabled}
       onClick={onClick}
-      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition disabled:cursor-not-allowed disabled:opacity-40 ${
+      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition disabled:cursor-not-allowed disabled:opacity-40 ${
         active
-          ? 'border-blue-200 bg-blue-50 text-blue-700'
-          : 'border-transparent text-slate-500 hover:border-slate-200 hover:bg-slate-50 hover:text-slate-700'
+          ? 'border-blue-100 bg-blue-50 text-blue-700'
+          : 'border-transparent text-slate-500 hover:bg-slate-100 hover:text-slate-700'
       }`}
     >
       {children}
@@ -1134,25 +1134,23 @@ function HeaderIconButton({
 
 function DocBadges({ doc }: { doc: OpenDoc }) {
   const kindLabel = doc.kind === 'wps' ? 'WPS' : 'Word';
-  const kindClass =
-    doc.kind === 'wps'
-      ? 'border-orange-200 bg-orange-50 text-orange-700'
-      : 'border-blue-200 bg-blue-50 text-blue-700';
   const statusLabel = !doc.path ? '未保存' : !doc.saved ? '有改动' : '已保存';
-  const statusClass = !doc.path || !doc.saved
-    ? 'border-amber-200 bg-amber-50 text-amber-700'
-    : 'border-emerald-200 bg-emerald-50 text-emerald-700';
+  const needsAttention = !doc.path || !doc.saved;
+  const statusClass = needsAttention ? 'text-amber-700' : 'text-emerald-700';
+  const dotClass = needsAttention ? 'bg-amber-500' : 'bg-emerald-500';
   return (
-    <div className="flex shrink-0 items-center gap-1">
+    <div className="flex shrink-0 items-center gap-1.5">
       <span
-        className={`inline-flex h-6 items-center rounded-md border px-1.5 text-[9.5px] font-semibold ${kindClass}`}
+        title={doc.kind === 'wps' ? '当前文档来自 WPS' : '当前文档来自 Word'}
+        className="inline-flex h-6 items-center rounded-md bg-slate-100 px-1.5 text-[10.5px] font-medium text-slate-500"
       >
         {kindLabel}
       </span>
       <span
         data-testid="doc-status"
-        className={`inline-flex h-6 items-center rounded-md border px-1.5 text-[9.5px] font-medium ${statusClass}`}
+        className={`inline-flex h-6 items-center gap-1 text-[10.5px] font-medium ${statusClass}`}
       >
+        <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} aria-hidden="true" />
         {statusLabel}
       </span>
     </div>
@@ -1170,8 +1168,8 @@ function FeedbackStrip({
 }) {
   const toneClass =
     tone === 'error'
-      ? 'border-red-200 bg-red-50 text-red-700'
-      : 'border-emerald-200 bg-emerald-50 text-emerald-700';
+      ? 'border-red-200/80 bg-red-50/80 text-red-700'
+      : 'border-emerald-200/80 bg-emerald-50/70 text-emerald-800';
   const closeClass =
     tone === 'error'
       ? 'text-red-400 hover:bg-red-100 hover:text-red-600'
@@ -1179,14 +1177,14 @@ function FeedbackStrip({
   return (
     <div
       data-testid={tone === 'error' ? 'feedback-error' : 'feedback-notice'}
-      className={`mb-1.5 flex max-h-[72px] items-start gap-2 overflow-y-auto rounded-md border px-2 py-1.5 text-[11px] leading-relaxed ${toneClass}`}
+      className={`mb-2 flex max-h-24 items-start gap-2 overflow-y-auto rounded-xl border px-3 py-2 text-[11px] leading-relaxed ${toneClass}`}
     >
       <span className="selectable min-w-0 flex-1 whitespace-pre-wrap break-words">{text}</span>
       <button
         type="button"
         aria-label="关闭提示"
         onClick={onDismiss}
-        className={`sticky top-0 shrink-0 rounded p-0.5 transition ${closeClass}`}
+        className={`sticky top-0 shrink-0 rounded-md p-0.5 transition ${closeClass}`}
       >
         <IconX className="h-3.5 w-3.5" />
       </button>

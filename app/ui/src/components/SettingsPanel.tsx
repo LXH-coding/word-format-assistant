@@ -63,7 +63,7 @@ function SettingSwitch({
       data-testid={testId}
       disabled={disabled}
       onClick={onChange}
-      className="flex w-full items-center justify-between gap-2 rounded-md px-0.5 py-1 text-left text-[11px] text-slate-700 transition hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
+      className="flex w-full items-center justify-between gap-2 rounded-lg px-1 py-1.5 text-left text-[11.5px] text-slate-700 transition hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
     >
       <span className="min-w-0 flex-1">{label}</span>
       <span
@@ -394,7 +394,7 @@ export default function SettingsPanel({
     const status = updateState?.status || 'idle';
     if (status === 'checking') {
       return (
-        <div className="flex items-center gap-1.5 text-[10.5px] text-blue-700">
+        <div className="flex items-center gap-1.5 text-[11px] text-blue-700">
           <Spinner className="h-3.5 w-3.5" />
           <span>正在检查更新…</span>
         </div>
@@ -406,7 +406,7 @@ export default function SettingsPanel({
           <div className="h-1.5 overflow-hidden rounded-full bg-blue-100">
             <div className="h-full w-1/3 animate-progress rounded-full bg-blue-600" />
           </div>
-          <div className="mt-1.5 break-words text-[10.5px] leading-relaxed text-blue-700">
+          <div className="mt-2 break-words text-[10.5px] leading-relaxed text-blue-700">
             正在下载 {updateState?.filename || '更新包'}（{formatBytes(updateState?.size ?? 0)}）
           </div>
         </div>
@@ -415,28 +415,28 @@ export default function SettingsPanel({
     if (status === 'ready' && updateState) {
       return (
         <div>
-          <div className="text-[11px] font-semibold text-slate-800">
+          <div className="text-[11.5px] font-semibold text-slate-800">
             新版本 v{updateState.version} 已就绪
           </div>
           {updateState.dismissed && (
-            <div className="mt-0.5 text-[10px] text-slate-500">已设为稍后提醒</div>
+            <div className="mt-0.5 text-[10.5px] text-slate-500">已设为稍后提醒</div>
           )}
           {updateState.pending_on_exit && (
-            <div className="mt-0.5 text-[10px] text-emerald-700">已登记退出时安装</div>
+            <div className="mt-0.5 text-[10.5px] text-emerald-700">已登记退出时安装</div>
           )}
           <div
             data-testid="update-notes"
-            className="selectable mt-1.5 max-h-28 overflow-y-auto whitespace-pre-wrap break-words rounded border border-slate-200 bg-white px-2 py-1.5 text-[10px] leading-relaxed text-slate-600"
+            className="selectable mt-2 max-h-28 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-slate-50 px-2.5 py-2 text-[10.5px] leading-relaxed text-slate-600"
           >
             {updateState.notes || '本次更新暂无说明。'}
           </div>
-          <div className="mt-2 grid grid-cols-2 gap-1.5">
+          <div className="mt-2 grid grid-cols-2 gap-2">
             <button
               type="button"
               data-testid="update-install-now"
               disabled={Boolean(updateBusy) || !updateFrozen}
               onClick={() => void handleInstallNow()}
-              className="col-span-2 inline-flex h-8 items-center justify-center gap-1 rounded-md bg-blue-600 px-2 text-[10.5px] font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+              className="col-span-2 inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-2 text-[11px] font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
               {updateBusy === 'install' && <Spinner className="h-3 w-3" />}
               立即重启安装
@@ -446,7 +446,7 @@ export default function SettingsPanel({
               data-testid="update-install-exit"
               disabled={Boolean(updateBusy) || !updateFrozen}
               onClick={() => void handleInstallOnExit()}
-              className="inline-flex h-7 items-center justify-center rounded-md border border-slate-300 bg-white px-1.5 text-[10px] text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-8 items-center justify-center rounded-lg border border-slate-200 bg-white px-1.5 text-[10.5px] text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {updateBusy === 'exit' && <Spinner className="mr-1 h-3 w-3" />}
               退出时安装
@@ -456,7 +456,7 @@ export default function SettingsPanel({
               data-testid="update-dismiss"
               disabled={Boolean(updateBusy)}
               onClick={() => void handleDismissUpdate()}
-              className="inline-flex h-7 items-center justify-center rounded-md px-1.5 text-[10px] text-slate-500 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-8 items-center justify-center rounded-lg px-1.5 text-[10.5px] text-slate-500 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
             >
               稍后
             </button>
@@ -464,7 +464,7 @@ export default function SettingsPanel({
           {!updateFrozen && (
             <div
               data-testid="update-frozen-hint"
-              className="mt-1.5 text-[10px] leading-relaxed text-amber-700"
+              className="mt-2 text-[10.5px] leading-relaxed text-amber-700"
             >
               源码运行模式不支持自替换安装，打包安装版可用
             </div>
@@ -473,35 +473,35 @@ export default function SettingsPanel({
       );
     }
     if (status === 'up_to_date') {
-      return <div className="text-[10.5px] font-medium text-emerald-700">当前已是最新版本</div>;
+      return <div className="text-[11px] font-medium text-emerald-700">当前已是最新版本</div>;
     }
     if (status === 'error') {
       return (
         <div
           data-testid="update-error"
-          className="break-words rounded border border-red-200 bg-red-50 px-2 py-1.5 text-[10px] leading-relaxed text-red-700"
+          className="break-words rounded-lg bg-red-50 px-2.5 py-2 text-[10.5px] leading-relaxed text-red-700"
         >
           {updateState?.error || updateState?.message || '检查更新失败'}
         </div>
       );
     }
-    return <div className="text-[10.5px] text-slate-500">尚未检查更新</div>;
+    return <div className="text-[11px] text-slate-500">尚未检查更新</div>;
   };
 
   return (
     <aside
       data-testid="settings-sidebar"
-      className="flex h-full w-[248px] shrink-0 flex-col border-r border-slate-200 bg-white"
+      className="flex h-full w-[248px] shrink-0 flex-col border-r border-slate-200/80 bg-[#f6f6f7]"
     >
-      <div className="flex h-11 flex-none items-center justify-between border-b border-slate-200 px-3">
-        <h2 className="text-[12.5px] font-semibold tracking-tight text-slate-900">设置</h2>
+      <div className="flex h-12 flex-none items-center justify-between border-b border-slate-200/80 bg-white px-3">
+        <h2 className="text-[13px] font-semibold tracking-tight text-slate-900">设置</h2>
         <button
           type="button"
           data-testid="settings-close"
           aria-label="关闭设置"
           title="关闭设置"
           onClick={onClose}
-          className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+          className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
         >
           <IconX className="h-4 w-4" />
         </button>
@@ -512,15 +512,17 @@ export default function SettingsPanel({
           <div
             data-testid="settings-error"
             role="alert"
-            className="sticky top-0 z-10 break-words rounded-md border border-red-200 bg-red-50 px-2 py-1.5 text-[10px] leading-relaxed text-red-700 shadow-sm"
+            className="sticky top-0 z-10 break-words rounded-lg bg-red-50 px-2.5 py-2 text-[10.5px] leading-relaxed text-red-700 shadow-sm"
           >
             {settingsError}
           </div>
         )}
 
         <section data-testid="settings-section-general">
-          <h3 className="mb-1.5 text-[10.5px] font-semibold text-slate-400">常规</h3>
-          <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-slate-50/60 px-2 py-0.5">
+          <h3 className="mb-2 px-0.5 text-[11px] font-semibold tracking-wide text-slate-500">
+            常规
+          </h3>
+          <div className="surface-card divide-y divide-slate-100 px-2.5 py-1">
             <SettingSwitch
               label="窗口置顶"
               checked={onTop}
@@ -539,43 +541,45 @@ export default function SettingsPanel({
         </section>
 
         <section data-testid="settings-section-presets">
-          <h3 className="mb-1.5 text-[10.5px] font-semibold text-slate-400">预设与模板</h3>
-          <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-2">
+          <h3 className="mb-2 px-0.5 text-[11px] font-semibold tracking-wide text-slate-500">
+            预设与模板
+          </h3>
+          <div className="surface-card p-2.5">
             <button
               type="button"
               data-testid="import-template"
               disabled={busy || importBusy}
               onClick={onImportTemplate}
-              className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {importBusy ? <Spinner className="h-3.5 w-3.5" /> : <IconImport className="h-3.5 w-3.5" />}
               导入模板
             </button>
 
-            <div className="mt-2 text-[10px] font-medium text-slate-400">自定义预设</div>
+            <div className="mt-3 text-[10.5px] font-medium text-slate-500">自定义预设</div>
             {customPresets.length === 0 ? (
-              <div className="mt-1 rounded-md border border-dashed border-slate-200 bg-white px-2 py-2 text-[10px] leading-relaxed text-slate-400">
+              <div className="mt-1.5 rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-2.5 py-2.5 text-[10.5px] leading-relaxed text-slate-500">
                 暂无自定义预设，可导入 .docx 模板生成
               </div>
             ) : (
-              <div className="mt-1 space-y-1.5">
+              <div className="mt-1.5 divide-y divide-slate-100 overflow-hidden rounded-lg border border-slate-200/80 bg-white">
                 {customPresets.map((preset) => {
                   const confirming = confirmDeleteId === preset.id;
                   const current = preset.id === presetId;
                   return (
                     <div
                       key={preset.id}
-                      className="rounded-md border border-slate-200 bg-white px-2 py-1.5"
+                      className="px-2.5 py-2"
                     >
                       <div className="flex items-center gap-1.5">
                         <span
-                          className="min-w-0 flex-1 truncate text-[10.5px] font-medium text-slate-700"
+                          className="min-w-0 flex-1 truncate text-[11px] font-medium text-slate-700"
                           title={preset.name}
                         >
                           {preset.name}
                         </span>
                         {current ? (
-                          <span className="shrink-0 rounded-full bg-blue-50 px-1.5 py-0.5 text-[9px] font-medium text-blue-700">
+                          <span className="shrink-0 rounded-full bg-blue-50 px-2 py-0.5 text-[10.5px] font-medium text-blue-700">
                             当前使用
                           </span>
                         ) : (
@@ -584,7 +588,7 @@ export default function SettingsPanel({
                             data-testid={`preset-use-${preset.id}`}
                             disabled={busy || Boolean(presetBusyId)}
                             onClick={() => handleUsePreset(preset.id)}
-                            className="shrink-0 rounded px-1 py-0.5 text-[9.5px] font-medium text-blue-600 transition hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
+                            className="shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-blue-600 transition hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             使用
                           </button>
@@ -598,15 +602,15 @@ export default function SettingsPanel({
                               setConfirmDeleteId(preset.id);
                               setSettingsError('');
                             }}
-                            className="shrink-0 rounded px-1 py-0.5 text-[9.5px] text-slate-400 transition hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50"
+                            className="shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] text-slate-500 transition hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             删除
                           </button>
                         )}
                       </div>
                       {confirming && (
-                        <div className="mt-1 flex items-center gap-1 border-t border-slate-100 pt-1.5">
-                          <span className="min-w-0 flex-1 text-[9.5px] font-medium text-red-600">
+                        <div className="mt-1.5 flex items-center gap-1.5 border-t border-slate-100 pt-2">
+                          <span className="min-w-0 flex-1 text-[10.5px] font-medium text-red-600">
                             确认删除？
                           </span>
                           <button
@@ -614,7 +618,7 @@ export default function SettingsPanel({
                             data-testid={`preset-delete-confirm-${preset.id}`}
                             disabled={busy || presetBusyId === preset.id}
                             onClick={() => void handleDeletePreset(preset.id)}
-                            className="rounded bg-red-600 px-1.5 py-0.5 text-[9.5px] font-medium text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+                            className="rounded-md bg-red-600 px-2 py-1 text-[10.5px] font-medium text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             {presetBusyId === preset.id ? '删除中…' : '确认'}
                           </button>
@@ -623,7 +627,7 @@ export default function SettingsPanel({
                             data-testid={`preset-delete-cancel-${preset.id}`}
                             disabled={presetBusyId === preset.id}
                             onClick={() => setConfirmDeleteId(null)}
-                            className="rounded px-1.5 py-0.5 text-[9.5px] text-slate-500 transition hover:bg-slate-100 disabled:opacity-50"
+                            className="rounded-md px-2 py-1 text-[10.5px] text-slate-500 transition hover:bg-slate-100 disabled:opacity-50"
                           >
                             取消
                           </button>
@@ -640,7 +644,7 @@ export default function SettingsPanel({
               data-testid="open-presets-dir"
               disabled={openingDir !== null}
               onClick={() => void handleOpenDir('presets')}
-              className="mt-2 inline-flex h-7 w-full items-center justify-center rounded-md border border-slate-200 bg-white px-2 text-[10px] text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              className="mt-2.5 inline-flex h-8 w-full items-center justify-center rounded-lg border border-slate-200 bg-white px-2 text-[10.5px] text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {openingDir === 'presets' ? <Spinner className="mr-1 h-3 w-3" /> : null}
               打开预设目录
@@ -649,12 +653,14 @@ export default function SettingsPanel({
         </section>
 
         <section data-testid="settings-section-backup">
-          <h3 className="mb-1.5 text-[10.5px] font-semibold text-slate-400">备份与日志</h3>
-          <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-2">
-            <div className="flex items-center gap-1.5">
+          <h3 className="mb-2 px-0.5 text-[11px] font-semibold tracking-wide text-slate-500">
+            备份与日志
+          </h3>
+          <div className="surface-card p-2.5">
+            <div className="flex items-center gap-2">
               <span
                 data-testid="backup-summary"
-                className="min-w-0 flex-1 text-[10px] leading-relaxed text-slate-600"
+                className="min-w-0 flex-1 text-[10.5px] leading-relaxed text-slate-600 tabular-nums"
               >
                 {backupSummary}
               </span>
@@ -665,7 +671,7 @@ export default function SettingsPanel({
                 title="刷新备份统计"
                 disabled={overviewLoading}
                 onClick={() => void loadOverview()}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 transition hover:bg-slate-50 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {overviewLoading ? (
                   <Spinner className="h-3 w-3" />
@@ -674,13 +680,13 @@ export default function SettingsPanel({
                 )}
               </button>
             </div>
-            <div className="mt-2 space-y-1">
+            <div className="mt-2.5 space-y-1.5">
               <button
                 type="button"
                 data-testid="open-backups-dir"
                 disabled={openingDir !== null}
                 onClick={() => void handleOpenDir('backups')}
-                className="inline-flex h-7 w-full items-center justify-center rounded-md border border-slate-200 bg-white px-2 text-[10px] text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex h-8 w-full items-center justify-center rounded-lg border border-slate-200 bg-white px-2 text-[10.5px] text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {openingDir === 'backups' ? <Spinner className="mr-1 h-3 w-3" /> : null}
                 打开备份目录
@@ -690,7 +696,7 @@ export default function SettingsPanel({
                 data-testid="open-logs-dir"
                 disabled={openingDir !== null}
                 onClick={() => void handleOpenDir('logs')}
-                className="inline-flex h-7 w-full items-center justify-center rounded-md border border-slate-200 bg-white px-2 text-[10px] text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex h-8 w-full items-center justify-center rounded-lg border border-slate-200 bg-white px-2 text-[10.5px] text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {openingDir === 'logs' ? <Spinner className="mr-1 h-3 w-3" /> : null}
                 打开日志目录
@@ -700,26 +706,30 @@ export default function SettingsPanel({
         </section>
 
         <section data-testid="settings-section-update">
-          <h3 className="mb-1.5 text-[10.5px] font-semibold text-slate-400">软件更新</h3>
-          <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-2">
+          <h3 className="mb-2 px-0.5 text-[11px] font-semibold tracking-wide text-slate-500">
+            软件更新
+          </h3>
+          <div className="surface-card p-2.5">
             <div className="flex items-baseline justify-between gap-2">
-              <span className="text-[11.5px] font-semibold text-slate-800">v{currentVersion}</span>
-              <span className="shrink-0 text-[9.5px] text-slate-400">GitHub Releases</span>
+              <span className="text-[12px] font-semibold text-slate-800 tabular-nums">
+                v{currentVersion}
+              </span>
+              <span className="shrink-0 text-[10.5px] text-slate-500">GitHub Releases</span>
             </div>
-            <div className="mt-0.5 text-[10px] leading-relaxed text-slate-500">
+            <div className="mt-0.5 text-[10.5px] leading-relaxed text-slate-500">
               公开更新源 · GitHub Releases（免 Token）
             </div>
             <div
               data-testid="update-inline-status"
               aria-live="polite"
-              className="mt-2 rounded-md border border-slate-200 bg-white px-2 py-2"
+              className="mt-2 rounded-lg bg-slate-50 px-2.5 py-2"
             >
               {renderUpdateStatus()}
             </div>
             {updateNotice && (
               <div
                 data-testid="update-action-notice"
-                className="mt-1.5 rounded border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-[10px] leading-relaxed text-emerald-700"
+                className="mt-2 rounded-lg bg-emerald-50 px-2.5 py-2 text-[10.5px] leading-relaxed text-emerald-700"
               >
                 {updateNotice}
               </div>
@@ -727,7 +737,7 @@ export default function SettingsPanel({
             {updateActionError && (
               <div
                 data-testid="update-action-error"
-                className="mt-1.5 break-words rounded border border-red-200 bg-red-50 px-2 py-1.5 text-[10px] leading-relaxed text-red-700"
+                className="mt-2 break-words rounded-lg bg-red-50 px-2.5 py-2 text-[10.5px] leading-relaxed text-red-700"
               >
                 {updateActionError}
               </div>
@@ -737,7 +747,7 @@ export default function SettingsPanel({
               data-testid="update-check-btn"
               disabled={busy || Boolean(updateBusy) || updateActive}
               onClick={() => void handleCheckUpdate()}
-              className="mt-2 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-2 text-[10.5px] font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              className="mt-2.5 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {updateBusy === 'check' && <Spinner className="h-3 w-3" />}
               检查更新
@@ -746,35 +756,37 @@ export default function SettingsPanel({
         </section>
 
         <section data-testid="settings-section-about">
-          <h3 className="mb-1.5 text-[10.5px] font-semibold text-slate-400">关于</h3>
-          <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-2">
+          <h3 className="mb-2 px-0.5 text-[11px] font-semibold tracking-wide text-slate-500">
+            关于
+          </h3>
+          <div className="surface-card p-2.5">
             <div className="flex items-center gap-2">
               <img
                 src={logoUrl}
                 alt="Word 排版助手"
-                className="h-10 w-10 shrink-0 rounded-lg"
+                className="h-11 w-11 shrink-0 rounded-xl"
               />
               <div className="min-w-0">
                 <div
                   data-testid="about-version"
-                  className="text-[11px] font-semibold leading-relaxed text-slate-800"
+                  className="text-[11.5px] font-semibold leading-relaxed text-slate-800"
                 >
                   Word 排版助手 v{currentVersion}
                 </div>
-                <div className="text-[10px] text-slate-500">发布者：{publisher}</div>
+                <div className="text-[10.5px] text-slate-500">发布者：{publisher}</div>
               </div>
             </div>
-            <div className="mt-2 border-t border-slate-200 pt-2">
-              <div className="text-[10px] font-medium text-slate-500">项目仓库</div>
-              <div className="selectable mt-0.5 break-all text-[10px] leading-relaxed text-slate-600">
+            <div className="mt-2.5 border-t border-slate-100 pt-2.5">
+              <div className="text-[10.5px] font-medium text-slate-500">项目仓库</div>
+              <div className="selectable mt-0.5 break-all text-[10.5px] leading-relaxed text-slate-600">
                 {repoUrl}
               </div>
-              <div className="mt-1.5 flex items-center gap-1.5">
+              <div className="mt-2 flex items-center gap-2">
                 <button
                   type="button"
                   data-testid="copy-repo-url"
                   onClick={() => void handleCopyRepoUrl()}
-                  className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[10px] text-slate-600 transition hover:bg-slate-50"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-[10.5px] text-slate-600 transition hover:border-slate-300 hover:bg-slate-50"
                 >
                   <IconCopy className="h-3 w-3" />
                   复制链接
@@ -783,7 +795,7 @@ export default function SettingsPanel({
                   <span
                     data-testid="copy-repo-feedback"
                     aria-live="polite"
-                    className={`text-[10px] ${
+                    className={`text-[10.5px] ${
                       copyStatus === 'copied' ? 'text-emerald-600' : 'text-red-600'
                     }`}
                   >
@@ -796,12 +808,12 @@ export default function SettingsPanel({
         </section>
       </div>
 
-      <div className="flex-none border-t border-slate-200 bg-white p-2">
+      <div className="flex-none border-t border-slate-200/80 bg-white p-2.5">
         <button
           type="button"
           data-testid="settings-collapse"
           onClick={onClose}
-          className="inline-flex h-8 w-full items-center justify-center rounded-md border border-slate-200 bg-slate-50 px-2 text-[10.5px] font-medium text-slate-600 transition hover:bg-slate-100"
+          className="inline-flex h-9 w-full items-center justify-center rounded-lg border border-slate-200 bg-white px-2 text-[11.5px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50"
         >
           收起设置
         </button>
