@@ -50,16 +50,25 @@ export interface RoleOptionGroup {
 
 const ROLE_CATEGORY: Record<string, GroupId> = {
   title: 'heading',
+  cover_cn_info: 'heading',
+  cover_en_title: 'heading',
+  cover_en_info: 'heading',
   heading1: 'heading',
   heading2: 'heading',
   heading3: 'heading',
   body: 'body',
+  abstract_cn_body: 'body',
+  abstract_en_body: 'body',
+  keywords_cn: 'body',
+  keywords_en: 'body',
+  toc_item: 'body',
   list_item: 'body',
   attachment: 'body',
   date: 'body',
   signature: 'body',
   caption_figure: 'captions',
   caption_table: 'captions',
+  source_note: 'captions',
   reference_item: 'captions',
   table_text: 'table_text',
 };
@@ -71,7 +80,7 @@ const CATEGORY_DEFS: {
   defaultCollapsed?: boolean;
 }[] = [
   { id: 'heading', label: '标题与层级', tone: 'blue' },
-  { id: 'body', label: '正文与列表', tone: 'slate' },
+  { id: 'body', label: '正文、摘要与目录', tone: 'slate' },
   { id: 'captions', label: '题注与参考文献', tone: 'slate' },
   { id: 'table_text', label: '表格文字', tone: 'slate', defaultCollapsed: true },
   { id: 'other', label: '其他段落', tone: 'slate' },
@@ -99,6 +108,9 @@ const FIELD_LABELS: Record<string, string> = {
   hanging_chars: '悬挂缩进(字符)',
   space_before_pt: '段前(pt)',
   space_after_pt: '段后(pt)',
+  space_before_lines: '段前(行)',
+  space_after_lines: '段后(行)',
+  page_break_before: '段前分页',
   outline_level: '大纲级别',
 };
 
@@ -109,11 +121,27 @@ const ALIGN_LABELS: Record<string, string> = {
   justify: '两端对齐',
 };
 
-const COMMON_ROLE_ORDER = ['body', 'title', 'heading1', 'heading2', 'heading3', 'list_item'];
+const COMMON_ROLE_ORDER = [
+  'body',
+  'title',
+  'heading1',
+  'heading2',
+  'heading3',
+  'abstract_cn_body',
+  'abstract_en_body',
+  'toc_item',
+  'list_item',
+];
 const SPECIAL_ROLE_ORDER = [
   'caption_figure',
   'caption_table',
   'reference_item',
+  'keywords_cn',
+  'keywords_en',
+  'source_note',
+  'cover_cn_info',
+  'cover_en_title',
+  'cover_en_info',
   'date',
   'attachment',
   'signature',
@@ -128,7 +156,7 @@ export function presetDescription(preset: PresetItem | undefined): string {
   if (!preset) return '请选择格式预设';
   const key = `${preset.id} ${preset.name}`.toLowerCase();
   if (key.includes('gongwen') || key.includes('公文')) return '党政机关公文 · GB/T 9704 风格';
-  if (key.includes('thesis') || key.includes('论文')) return '学位论文 · 标题层级与参考文献';
+  if (key.includes('thesis') || key.includes('论文')) return '学位论文 · 11 类形式审查规范（摘要/正文分离）';
   if (key.includes('office') || key.includes('办公')) return '通用办公 · 报告、合同与日常文档';
   return preset.builtin ? '内置格式预设' : '自定义预设 · 从模板提取并保存';
 }
@@ -311,6 +339,9 @@ export function formatSpecValue(key: string, value: unknown): string {
     if (typeof value === 'boolean') return value ? '加粗' : '不加粗';
     return String(value);
   }
+  if (key === 'page_break_before') {
+    return value ? '开启' : '关闭';
+  }
   if (key === 'align') return ALIGN_LABELS[String(value)] ?? String(value);
   if (key === 'line_spacing' && typeof value === 'object' && !Array.isArray(value)) {
     const spacing = value as Record<string, unknown>;
@@ -363,7 +394,7 @@ export function groupedRoleOptions(roles: RoleOption[]): RoleOptionGroup[] {
   const special = SPECIAL_ROLE_ORDER.map((value) => byValue.get(value)).filter(
     (role): role is RoleOption => Boolean(role),
   );
-  if (special.length > 0) groups.push({ label: '特殊角色', options: special });
+  if (special.length > 0) groups.push({ label: '论文与特殊角色', options: special });
 
   const skip = byValue.get('skip');
   if (skip) groups.push({ label: '不处理', options: [skip] });

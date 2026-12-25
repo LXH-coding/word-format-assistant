@@ -86,6 +86,22 @@ export interface CheckReport {
   }[];
   extra_changes: string[];
   warnings: string[];
+  thesis_audit?: ThesisAuditReport;
+}
+
+export interface ThesisAuditItem {
+  id: number;
+  label: string;
+  status: 'ok' | 'attention' | 'missing' | string;
+  issues: string[];
+  notes: string[];
+}
+
+export interface ThesisAuditReport {
+  title: string;
+  summary: { ok: number; attention: number; missing: number };
+  items: ThesisAuditItem[];
+  disclaimer: string;
 }
 
 export interface StyleCandidate {

@@ -139,6 +139,63 @@ export default function ReportView({
         </details>
       )}
 
+      {report.thesis_audit && (
+        <details
+          data-testid="thesis-audit-card"
+          open={report.thesis_audit.summary.attention > 0}
+          className="rounded-xl border border-blue-100 bg-white p-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+        >
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="whitespace-nowrap text-[12px] font-semibold text-slate-800">11 类形式审查核对</div>
+              <div className="mt-0.5 text-[10px] text-slate-400">文经法哲艺类 · 只读提示</div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1 text-[10px]">
+              <span className="whitespace-nowrap rounded bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-700">
+                符合 {report.thesis_audit.summary.ok}
+              </span>
+              <span className="whitespace-nowrap rounded bg-amber-50 px-1.5 py-0.5 font-medium text-amber-700">
+                待核 {report.thesis_audit.summary.attention}
+              </span>
+              <span className="whitespace-nowrap rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-600">
+                未见 {report.thesis_audit.summary.missing}
+              </span>
+            </div>
+          </summary>
+          <div className="mt-2.5 space-y-1.5" data-testid="thesis-audit-items">
+            {report.thesis_audit.items.map((item) => {
+              const tone =
+                item.status === 'ok'
+                  ? 'border-emerald-200 bg-emerald-50/40 text-emerald-700'
+                  : item.status === 'attention'
+                    ? 'border-amber-200 bg-amber-50/50 text-amber-700'
+                    : 'border-slate-200 bg-slate-50 text-slate-500';
+              return (
+                <details key={item.id} data-testid={`thesis-audit-item-${item.id}`} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+                  <summary className="flex cursor-pointer items-center justify-between gap-2 text-[11px] font-medium text-slate-700">
+                    <span>
+                      {item.id}. {item.label}
+                    </span>
+                    <span className={`rounded border px-1.5 py-0.5 text-[9.5px] font-medium ${tone}`}>
+                      {item.status === 'ok' ? '指标通过' : item.status === 'attention' ? `${item.issues.length} 项需处理` : '未定位到区块'}
+                    </span>
+                  </summary>
+                  <div className="mt-1.5 space-y-1 text-[10.5px] leading-relaxed">
+                    {item.issues.map((msg, idx) => (
+                      <p key={`issue-${idx}`} className="text-amber-700">· {msg}</p>
+                    ))}
+                    {item.notes.map((msg, idx) => (
+                      <p key={`note-${idx}`} className="text-slate-600">· {msg}</p>
+                    ))}
+                  </div>
+                </details>
+              );
+            })}
+          </div>
+          <p className="mt-2 text-[10px] leading-relaxed text-slate-400">{report.thesis_audit.disclaimer}</p>
+        </details>
+      )}
+
       {summary.issueGroups.length > 0 && (
         <section className="rounded-xl border border-slate-200 bg-white p-3">
           <div className="flex items-center justify-between gap-2">
