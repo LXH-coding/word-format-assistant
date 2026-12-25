@@ -42,8 +42,19 @@ export default function UpdateBar({ version }: UpdateBarProps) {
         setManualError('');
       }
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      setManualError('');
+    };
     window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
   }, [panelOpen]);
 
   const applyState = useCallback((next: UpdateState, fromManual = false) => {

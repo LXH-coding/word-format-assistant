@@ -1086,11 +1086,11 @@ export default function App() {
           {showFooterNotice && (
             <FeedbackStrip tone="notice" text={notice} onDismiss={() => setNotice('')} />
           )}
-          {footerActions}
-          <div className="mt-1.5 flex items-center justify-between gap-2 text-[9.5px] leading-4 text-slate-400">
+          <div className="mb-2 flex items-center justify-between gap-2 text-[9.5px] leading-4 text-slate-400">
             <UpdateBar version={version || '0.1.0'} />
             <span className="shrink-0">修改不自动保存 · 自动快照备份</span>
           </div>
+          {footerActions}
         </div>
       </footer>
 
