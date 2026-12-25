@@ -184,7 +184,7 @@ $env:WORDAPP_UPDATE_FEED = "http://127.0.0.1:8765"
 python -m app.main
 ```
 
-也可把 `WORDAPP_UPDATE_FEED` 设为本地目录路径（替换示例路径中的 `v0.1.0` 为对应版本目录，如 `release/v0.2.0`）。篡改 Feed 中 exe、`signed.sums` 或版本号可复现 SHA-256/验签/降级拒绝路径。
+也可把 `WORDAPP_UPDATE_FEED` 设为本地目录路径（替换示例路径中的 `v0.1.0` 为对应版本目录，如 `release/v0.2.1`）。篡改 Feed 中 exe、`signed.sums` 或版本号可复现 SHA-256/验签/降级拒绝路径。
 
 ### 5. 本地打包与发布命令
 
@@ -202,14 +202,14 @@ python scripts/build_release.py --notes "更新说明" --key C:/path/to/update_e
 
 ```powershell
 # 仅打印将执行的 gh 命令，不访问远端
-python scripts/publish_release.py --version 0.2.0 --notes "更新说明" --dry-run
+python scripts/publish_release.py --version 0.2.1 --notes "更新说明" --dry-run
 
-# 正式发布：创建非草稿 Release v0.2.0 并上传 4 个资产（若目录里有 setup 安装包）
-python scripts/publish_release.py --version 0.2.0 --notes "更新说明"
+# 正式发布：创建非草稿 Release v0.2.1 并上传 4 个资产（若目录里有 setup 安装包）
+python scripts/publish_release.py --version 0.2.1 --notes "更新说明"
 ```
 
 - `publish_release.py` 使用本机 `gh` 登录态创建或更新 `v<version>` Release：目录存在 `word-format-assistant-setup-<version>.exe` 时上传 4 个资产，否则上传 3 个便携三件套；不读取内置只读 Token。支持 `--notes`、`--notes-file`、`--draft`、`--dry-run`、`--allow-mismatch`；已有 Release 上传带 `--clobber`，`create` 超时失败会自动复查远端是否已创建并转为覆盖上传，网络错误最多重试 3 次；结束后校验远端资产名完整且全为 ASCII。
-- 首次安装命令示例（静默安装到默认目录，不带 `/NOICONS` 才会创建开始菜单快捷方式）：`word-format-assistant-setup-0.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`。
+- 首次安装命令示例（静默安装到默认目录，不带 `/NOICONS` 才会创建开始菜单快捷方式）：`word-format-assistant-setup-0.2.1.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`。
 
 ### 6. 更新 API 契约（pywebview）
 
