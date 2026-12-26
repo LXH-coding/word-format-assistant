@@ -295,7 +295,7 @@ roles:
     space_before_pt: 0
     space_after_pt: 0
 
-  # 11. 参考文献：中文宋体/英文TNR，小四号，1.25倍行距（不强制改缩进方式）
+  # 11. 参考文献：中文宋体/英文TNR，小四号，1.25倍行距；[1]自动编号，文本之前/悬挂缩进0.74cm
   reference_item:
     font_cn: 宋体
     font_en: Times New Roman
@@ -305,6 +305,12 @@ roles:
     line_spacing: {type: multiple, value: 1.25}
     space_before_pt: 0
     space_after_pt: 0
+    left_cm: 0.74
+    hanging_cm: 0.74
+    numbering:
+      format: "[%1]"
+      style: decimal
+      start: 1
 
   date:
     font_cn: 宋体
@@ -320,6 +326,10 @@ roles:
     size_pt: 12
     align: right
   skip: {}
+
+citations:
+  superscript: true
+  roles: [body, abstract_cn_body, abstract_en_body, list_item, table_text]
 
 table:
   style: three_line

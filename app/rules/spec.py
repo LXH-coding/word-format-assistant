@@ -147,15 +147,38 @@ def _validate_role_spec(field: str, spec: Any, errors: list[str]) -> None:
             _check_num(errors, f"{field}.{key}", spec[key])
     if "page_break_before" in spec and not isinstance(spec["page_break_before"], bool):
         errors.append(f"{field}.page_break_before: 必须是 true 或 false")
-    for key in ("first_line_chars", "left_chars", "right_chars", "hanging_chars"):
+    for key in (
+        "first_line_chars",
+        "left_chars",
+        "right_chars",
+        "hanging_chars",
+        "left_cm",
+        "hanging_cm",
+    ):
         if key in spec and not _is_num(spec[key]):
             errors.append(f"{field}.{key}: 不是数字（当前为 {spec[key]!r}）")
+        elif key in spec and _is_num(spec[key]) and spec[key] < 0:
+            errors.append(f"{field}.{key}: 不能为负数（当前为 {spec[key]!r}）")
     if "outline_level" in spec:
         ol = spec["outline_level"]
         if not _is_num(ol) or int(ol) != ol or not (1 <= int(ol) <= 10):
             errors.append(f"{field}.outline_level: 必须是 1 到 10 的整数")
     if "style_name" in spec and not isinstance(spec["style_name"], str):
         errors.append(f"{field}.style_name: 必须是字符串")
+    if "numbering" in spec:
+        numbering = spec["numbering"]
+        if not isinstance(numbering, dict):
+            errors.append(f"{field}.numbering: 必须是字典")
+        else:
+            fmt = numbering.get("format")
+            if not isinstance(fmt, str) or not fmt.strip():
+                errors.append(f"{field}.numbering.format: 必须是非空字符串")
+            elif "%1" not in fmt:
+                errors.append(f"{field}.numbering.format: 必须包含 %1 编号占位符")
+            if numbering.get("style", "decimal") != "decimal":
+                errors.append(f"{field}.numbering.style: 目前仅支持 decimal")
+            if "start" in numbering:
+                _check_num(errors, f"{field}.numbering.start", numbering["start"], positive=True, integer=True)
 
 
 def validate_preset(data: Any) -> dict[str, Any]:
@@ -251,6 +274,24 @@ def validate_preset(data: Any) -> dict[str, Any]:
             for key in ("centered", "keep_with_caption"):
                 if key in figure and not isinstance(figure[key], bool):
                     errors.append(f"figure.{key}: 必须是 true 或 false")
+
+    citations = data.get("citations")
+    if citations is not None:
+        if not isinstance(citations, dict):
+            errors.append("citations: 必须是字典")
+        else:
+            if "superscript" in citations and not isinstance(citations["superscript"], bool):
+                errors.append("citations.superscript: 必须是 true 或 false")
+            roles = citations.get("roles")
+            if roles is not None:
+                if not isinstance(roles, list) or not all(isinstance(role, str) for role in roles):
+                    errors.append("citations.roles: 必须是角色名列表")
+                else:
+                    for role in roles:
+                        if role not in ROLES:
+                            errors.append(f"citations.roles: 不支持的角色名 {role!r}")
+                        elif role == "skip":
+                            errors.append("citations.roles: 不能包含 skip 角色")
 
     if errors:
         raise PresetError(errors)

@@ -15,6 +15,7 @@ from typing import Any, Iterable
 from lxml import etree
 
 from app.engine.plan import FONT_KEYS, SCOPES, build_plan_items
+from app.rules.citations import citation_spans
 from app.rules.spec import (
     ROLE_LABELS,
     installed_fonts_from_registry,
@@ -41,6 +42,8 @@ HEADER_REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relatio
 FOOTER_REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer"
 HEADER_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"
 FOOTER_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"
+NUMBERING_REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering"
+NUMBERING_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"
 
 PAPER_TWIPS = {
     "A4": (11906, 16838),
@@ -242,6 +245,9 @@ PARA_DEFAULTS: dict[str, Any] = {
     "hanging_chars": 0.0,
     "left_chars": 0.0,
     "right_chars": 0.0,
+    "num_id": None,
+    "left_cm": 0.0,
+    "hanging_cm": 0.0,
     "space_before_pt": 0.0,
     "space_after_pt": 0.0,
     "outline_level": 10,
@@ -283,6 +289,14 @@ _WPS_NS_RE = re.compile(
     re.IGNORECASE,
 )
 _HF_PART_RE = re.compile(r"^word/(header|footer)(\d+)\.xml$", re.IGNORECASE)
+_REFERENCE_PREFIX_RE = re.compile(r"^\s*\[\d+\][\s\u3000]*")
+_TEXT_RUN_CHILD_TAGS = {
+    W + "t",
+    W + "tab",
+    W + "br",
+    W + "cr",
+    W + "noBreakHyphen",
+}
 
 
 class FileApplyError(ValueError):
@@ -565,6 +579,13 @@ def _parse_rpr_element(rpr: etree._Element | None) -> dict[str, Any]:
     if bold_el is not None:
         raw = (bold_el.get(W + "val") or "").strip().casefold()
         props["bold"] = raw not in ("0", "false", "off", "no")
+    vert_align = rpr.find(W + "vertAlign")
+    if vert_align is not None:
+        raw_val = (vert_align.get(W + "val") or "").strip().casefold()
+        if raw_val == "superscript":
+            props["superscript"] = True
+        elif raw_val == "baseline":
+            props["superscript"] = False
     return props
 
 
@@ -620,6 +641,15 @@ def _parse_ppr_element(ppr: etree._Element | None, size_pt: float | None = None)
         raw_val = (pbb.get(W + "val") or "1").strip().casefold()
         props["page_break_before"] = raw_val not in ("0", "false", "off", "no")
 
+    num_pr = ppr.find(W + "numPr")
+    if num_pr is not None:
+        num_id_el = num_pr.find(W + "numId")
+        if num_id_el is not None:
+            try:
+                props["num_id"] = int(num_id_el.get(W + "val") or "")
+            except (TypeError, ValueError):
+                pass
+
     ind = ppr.find(W + "ind")
     if ind is not None:
         def char_or_twips(char_attr: str, twips_attr: str) -> float | None:
@@ -651,6 +681,13 @@ def _parse_ppr_element(ppr: etree._Element | None, size_pt: float | None = None)
         right = char_or_twips("rightChars", "right")
         if right is not None:
             props["right_chars"] = right
+        for twips_attr, cm_key in (("left", "left_cm"), ("hanging", "hanging_cm")):
+            raw_twips = ind.get(W + twips_attr)
+            if raw_twips is not None:
+                try:
+                    props[cm_key] = round(float(raw_twips) / 1440.0 * 2.54, 2)
+                except (TypeError, ValueError):
+                    pass
 
     outline = ppr.find(W + "outlineLvl")
     if outline is not None:
@@ -663,6 +700,51 @@ def _parse_ppr_element(ppr: etree._Element | None, size_pt: float | None = None)
         except (TypeError, ValueError):
             pass
     return props
+
+
+def _parse_numbering_formats(root: etree._Element) -> dict[int, str]:
+    abstract_texts: dict[int, str] = {}
+    for abstract in root.findall(W + "abstractNum"):
+        raw_id = abstract.get(W + "abstractNumId")
+        try:
+            abstract_id = int(raw_id or "")
+        except (TypeError, ValueError):
+            continue
+        for lvl in abstract.findall(W + "lvl"):
+            ilvl = (lvl.get(W + "ilvl") or "").strip()
+            if ilvl and ilvl != "0":
+                continue
+            lvl_text = lvl.find(W + "lvlText")
+            num_fmt = lvl.find(W + "numFmt")
+            if (
+                lvl_text is not None
+                and num_fmt is not None
+                and (num_fmt.get(W + "val") or "").strip().casefold() == "decimal"
+            ):
+                value = lvl_text.get(W + "val")
+                if value is not None:
+                    abstract_texts[abstract_id] = value
+            break
+
+    formats: dict[int, str] = {}
+    for num in root.findall(W + "num"):
+        raw_num_id = num.get(W + "numId")
+        try:
+            num_id = int(raw_num_id or "")
+        except (TypeError, ValueError):
+            continue
+        if num_id == 0:
+            continue
+        abstract_ref = num.find(W + "abstractNumId")
+        if abstract_ref is None:
+            continue
+        try:
+            abstract_id = int(abstract_ref.get(W + "val") or "")
+        except (TypeError, ValueError):
+            continue
+        if abstract_id in abstract_texts:
+            formats[num_id] = abstract_texts[abstract_id]
+    return formats
 
 
 class StyleResolver:
@@ -842,6 +924,7 @@ def _read_paragraph_info(
     para_index: int,
     in_table: bool,
     resolver: StyleResolver,
+    numbering: dict[int, str] | None = None,
 ) -> dict[str, Any]:
     ppr = paragraph.find(W + "pPr")
     style_el = ppr.find(W + "pStyle") if ppr is not None else None
@@ -886,9 +969,46 @@ def _read_paragraph_info(
         uniform, value = _values_uniform(values)
         current[key] = value if uniform else None
     current.setdefault("bold", False)
+    num_id = current.get("num_id")
+    if num_id is not None:
+        try:
+            num_id = int(num_id)
+        except (TypeError, ValueError):
+            num_id = None
+    if num_id is not None and num_id != 0:
+        formats = numbering or {}
+        current["auto_number"] = formats.get(num_id, f"numId={num_id}")
+
+    paragraph_text = _paragraph_text(paragraph)
+    spans = citation_spans(paragraph_text)
+    if spans:
+        run_positions: list[tuple[int, int, dict[str, Any]]] = []
+        position = 0
+        for run, font in zip(text_runs, run_fonts):
+            run_text = _run_text(run)
+            run_positions.append((position, position + len(run_text), font))
+            position += len(run_text)
+        all_superscript = True
+        for start, end in spans:
+            for char_index in range(start, end):
+                font = next(
+                    (
+                        run_font
+                        for run_start, run_end, run_font in run_positions
+                        if run_start <= char_index < run_end
+                    ),
+                    None,
+                )
+                if font is None or not bool(font.get("superscript", False)):
+                    all_superscript = False
+                    break
+            if not all_superscript:
+                break
+        current["citation_superscript"] = all_superscript
+
     out = {
         "para_index": para_index,
-        "text": _paragraph_text(paragraph),
+        "text": paragraph_text,
         "style_name": style_name,
         "in_table": in_table,
         "current": current,
@@ -949,6 +1069,7 @@ def _collect_document_blocks(
 def _analyze_document(
     document_root: etree._Element,
     resolver: StyleResolver,
+    numbering: dict[int, str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[etree._Element], list[etree._Element]]:
     body = document_root.find(W + "body")
     if body is None:
@@ -957,11 +1078,46 @@ def _analyze_document(
     tables: list[etree._Element] = []
     _collect_document_blocks(body, False, paragraph_pairs, tables)
     infos = [
-        _read_paragraph_info(paragraph, index, in_table, resolver)
+        _read_paragraph_info(paragraph, index, in_table, resolver, numbering=numbering)
         for index, (paragraph, in_table) in enumerate(paragraph_pairs, start=1)
     ]
     paragraphs = [paragraph for paragraph, _ in paragraph_pairs]
     return infos, paragraphs, tables
+
+
+def _reference_item_overrides(
+    infos: list[dict[str, Any]],
+    preset: dict[str, Any],
+) -> dict[int, str]:
+    role_spec = (preset.get("roles") or {}).get("reference_item") or {}
+    numbering = role_spec.get("numbering") if isinstance(role_spec, dict) else None
+    if not isinstance(numbering, dict):
+        return {}
+    level_text = str(numbering.get("format") or "")
+    if not level_text:
+        return {}
+
+    overrides: dict[int, str] = {}
+    in_references = False
+    for info in infos:
+        if info.get("in_table"):
+            continue
+        text = str(info.get("text") or "").strip()
+        compact = re.sub(r"\s+", "", text).casefold()
+        if compact in ("参考文献", "references"):
+            in_references = True
+            continue
+        if in_references and re.match(r"^(?:标题|heading)\s*[1-3]$", str(info.get("style_name") or ""), re.IGNORECASE):
+            in_references = False
+        if not in_references or not text:
+            continue
+        current = info.get("current") or {}
+        if current.get("auto_number") == level_text:
+            try:
+                overrides[int(info["para_index"])] = "reference_item"
+            except (KeyError, TypeError, ValueError):
+                continue
+    return overrides
 
 
 def _apply_font_to_rpr(rpr: etree._Element, target: dict[str, Any]) -> None:
@@ -995,6 +1151,10 @@ def _apply_run_font(run: etree._Element, target: dict[str, Any]) -> None:
 
 def _set_spacing(spacing: etree._Element, key: str, value: float) -> None:
     spacing.set(W + key, str(int(round(float(value) * 20.0))))
+
+
+def _cm_to_twips(value: float) -> int:
+    return int(round(float(value) / 2.54 * 1440.0))
 
 
 def _apply_ppr_target(ppr: etree._Element, target: dict[str, Any], font_size: float) -> None:
@@ -1045,7 +1205,10 @@ def _apply_ppr_target(ppr: etree._Element, target: dict[str, Any], font_size: fl
         pbb = _ensure_child(ppr, "pageBreakBefore", PPR_ORDER)
         pbb.set(W + "val", "1" if target["page_break_before"] else "0")
 
-    if any(key in target for key in ("first_line_chars", "hanging_chars", "left_chars", "right_chars")):
+    if any(
+        key in target
+        for key in ("first_line_chars", "hanging_chars", "left_chars", "right_chars", "left_cm", "hanging_cm")
+    ):
         ind = _ensure_child(ppr, "ind", PPR_ORDER)
         first = target.get("first_line_chars")
         hanging = target.get("hanging_chars")
@@ -1069,6 +1232,14 @@ def _apply_ppr_target(ppr: etree._Element, target: dict[str, Any], font_size: fl
                 value = float(target[key])
                 ind.set(W + char_attr, str(int(round(value * 100.0))))
                 ind.set(W + twips_attr, str(int(round(value * size * 20.0))))
+        if "left_cm" in target:
+            ind.set(W + "left", str(_cm_to_twips(target["left_cm"])))
+            ind.set(W + "leftChars", "0")
+        if "hanging_cm" in target:
+            ind.set(W + "hanging", str(_cm_to_twips(target["hanging_cm"])))
+            ind.set(W + "firstLineChars", "0")
+            ind.attrib.pop(W + "firstLine", None)
+            ind.attrib.pop(W + "hangingChars", None)
 
     if "outline_level" in target:
         outline = _ensure_child(ppr, "outlineLvl", PPR_ORDER)
@@ -1081,8 +1252,10 @@ def _apply_paragraph_target(
     target: dict[str, Any],
     style_id: str | None,
     font_size: float,
+    num_id: int | None = None,
 ) -> bool:
     ppr = _ensure_ppr(paragraph)
+    numbering_ok = True
     if style_id:
         pstyle = _ensure_child(ppr, "pStyle", PPR_ORDER)
         pstyle.set(W + "val", style_id)
@@ -1091,9 +1264,18 @@ def _apply_paragraph_target(
             _apply_run_font(run, target)
         if target.get("font_cn") or target.get("font_en") or "size_pt" in target or "bold" in target:
             _apply_font_to_rpr(_ensure_child(ppr, "rPr", PPR_ORDER), target)
-    if any(key in target for key in ("align", "line_spacing", "space_before_pt", "space_after_pt", "space_before_lines", "space_after_lines", "page_break_before", "first_line_chars", "hanging_chars", "left_chars", "right_chars", "outline_level")):
+    if any(key in target for key in ("align", "line_spacing", "space_before_pt", "space_after_pt", "space_before_lines", "space_after_lines", "page_break_before", "first_line_chars", "hanging_chars", "left_chars", "right_chars", "left_cm", "hanging_cm", "outline_level")):
         _apply_ppr_target(ppr, target, font_size)
-    return True
+    if target.get("auto_number"):
+        if num_id is None:
+            numbering_ok = False
+        else:
+            num_pr = _ensure_child(ppr, "numPr", PPR_ORDER)
+            ilvl = _ensure_child(num_pr, "ilvl")
+            ilvl.set(W + "val", "0")
+            num_id_el = _ensure_child(num_pr, "numId")
+            num_id_el.set(W + "val", str(int(num_id)))
+    return numbering_ok
 
 
 def _apply_keyword_runs(paragraph: etree._Element, spans: dict[str, Any], label_chars: int) -> None:
@@ -1133,6 +1315,150 @@ def _apply_keyword_runs(paragraph: etree._Element, spans: dict[str, Any], label_
                 parent.insert(idx + 1, r2)
                 _apply_run_font(r1, label_spec)
                 _apply_run_font(r2, body_spec)
+
+
+def _text_child_length(child: etree._Element) -> int:
+    if child.tag == W + "t":
+        return len(child.text or "")
+    if child.tag in _TEXT_RUN_CHILD_TAGS:
+        return 1
+    return 0
+
+
+def _run_is_plain_text(run: etree._Element) -> bool:
+    for child in run:
+        if not isinstance(child.tag, str):
+            continue
+        if child.tag == W + "rPr":
+            continue
+        if child.tag not in _TEXT_RUN_CHILD_TAGS:
+            return False
+    return True
+
+
+def _clone_run_shell(run: etree._Element) -> etree._Element:
+    cloned = etree.Element(W + "r")
+    for key, value in run.attrib.items():
+        cloned.set(key, value)
+    rpr = run.find(W + "rPr")
+    if rpr is not None:
+        cloned.append(copy.deepcopy(rpr))
+    return cloned
+
+
+def _set_run_superscript(run: etree._Element) -> None:
+    rpr = _ensure_rpr(run)
+    vert_align = _ensure_child(rpr, "vertAlign", RPR_ORDER)
+    vert_align.set(W + "val", "superscript")
+
+
+def _split_run_for_superscript(
+    run: etree._Element,
+    local_start: int,
+    local_end: int,
+) -> bool:
+    run_text = _run_text(run)
+    if local_start <= 0 and local_end >= len(run_text):
+        _set_run_superscript(run)
+        return True
+    if not _run_is_plain_text(run):
+        return False
+    parent = run.getparent()
+    if parent is None:
+        return False
+    try:
+        run_index = parent.index(run)
+    except ValueError:
+        return False
+
+    segments = (
+        (0, local_start, False),
+        (local_start, local_end, True),
+        (local_end, len(run_text), False),
+    )
+    new_runs: list[etree._Element] = []
+    for seg_start, seg_end, superscript in segments:
+        if seg_start >= seg_end:
+            continue
+        shell = _clone_run_shell(run)
+        offset = 0
+        for child in run:
+            if not isinstance(child.tag, str):
+                continue
+            child_len = _text_child_length(child)
+            if child_len <= 0:
+                continue
+            overlap_start = max(seg_start, offset)
+            overlap_end = min(seg_end, offset + child_len)
+            if overlap_start < overlap_end:
+                if child.tag == W + "t":
+                    text = (child.text or "")[overlap_start - offset : overlap_end - offset]
+                    text_el = etree.SubElement(shell, W + "t")
+                    text_el.attrib.update(child.attrib)
+                    text_el.text = text
+                else:
+                    shell.append(copy.deepcopy(child))
+            offset += child_len
+        if superscript:
+            _set_run_superscript(shell)
+        new_runs.append(shell)
+
+    parent.remove(run)
+    for offset, new_run in enumerate(new_runs):
+        parent.insert(run_index + offset, new_run)
+    return True
+
+
+def _apply_citation_superscript(paragraph: etree._Element) -> bool:
+    spans = citation_spans(_paragraph_text(paragraph))
+    if not spans:
+        return False
+    changed = False
+    for start, end in reversed(spans):
+        position = 0
+        targets: list[tuple[etree._Element, int, int]] = []
+        for run in _paragraph_runs(paragraph):
+            text = _run_text(run)
+            if text:
+                targets.append((run, position, position + len(text)))
+                position += len(text)
+        for run, run_start, run_end in targets:
+            if run_end <= start or run_start >= end:
+                continue
+            local_start = max(start, run_start) - run_start
+            local_end = min(end, run_end) - run_start
+            if _split_run_for_superscript(run, local_start, local_end):
+                changed = True
+    return changed
+
+
+def _strip_reference_prefix(paragraph: etree._Element) -> bool:
+    match = _REFERENCE_PREFIX_RE.match(_paragraph_text(paragraph))
+    if match is None:
+        return False
+    remaining = match.end()
+    for run in _paragraph_runs(paragraph):
+        if remaining <= 0:
+            break
+        for child in list(run):
+            if not isinstance(child.tag, str):
+                continue
+            child_len = _text_child_length(child)
+            if child_len <= 0:
+                continue
+            if remaining >= child_len:
+                run.remove(child)
+                remaining -= child_len
+                if remaining == 0:
+                    break
+                continue
+            if child.tag == W + "t":
+                child.text = (child.text or "")[remaining:]
+                if not child.text:
+                    run.remove(child)
+            remaining = 0
+            break
+    return True
 
 
 def _border_value_absent(border: etree._Element | None) -> bool:
@@ -1566,6 +1892,181 @@ class PackageXml:
             self.pkg.set_part("word/_rels/document.xml.rels", _xml_bytes(self._rels))
         if self.content_types_dirty and self._content_types is not None:
             self.pkg.set_part("[Content_Types].xml", _xml_bytes(self._content_types))
+
+
+class NumberingManager:
+    def __init__(self, pkg: DocxPackage, editor: PackageXml) -> None:
+        self.pkg = pkg
+        self.editor = editor
+        self._exists = pkg.has("word/numbering.xml")
+        if self._exists:
+            self.root = _read_xml_part(pkg, "word/numbering.xml")
+        else:
+            self.root = etree.Element(W + "numbering", nsmap={"w": W_NS})
+        self._dirty = not self._exists
+
+    @staticmethod
+    def _int_attr(element: etree._Element, attr: str) -> int | None:
+        try:
+            return int(element.get(W + attr) or "")
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _level_zero(abstract: etree._Element) -> etree._Element | None:
+        for level in abstract.findall(W + "lvl"):
+            ilvl = (level.get(W + "ilvl") or "").strip()
+            if not ilvl or ilvl == "0":
+                return level
+        return None
+
+    def _matches(
+        self,
+        abstract: etree._Element,
+        level_text: str,
+        start: int,
+        left_twips: int,
+        hanging_twips: int,
+    ) -> bool:
+        level = self._level_zero(abstract)
+        if level is None:
+            return False
+        num_fmt = level.find(W + "numFmt")
+        lvl_text = level.find(W + "lvlText")
+        if num_fmt is None or lvl_text is None:
+            return False
+        if (num_fmt.get(W + "val") or "").strip().casefold() != "decimal":
+            return False
+        if (lvl_text.get(W + "val") or "") != level_text:
+            return False
+        start_el = level.find(W + "start")
+        try:
+            existing_start = int(start_el.get(W + "val") or "1") if start_el is not None else 1
+        except (TypeError, ValueError):
+            existing_start = 1
+        if existing_start != int(start):
+            return False
+        ppr = level.find(W + "pPr")
+        ind = ppr.find(W + "ind") if ppr is not None else None
+        left = self._int_attr(ind, "left") if ind is not None else None
+        hanging = self._int_attr(ind, "hanging") if ind is not None else None
+        return left == left_twips and hanging == hanging_twips
+
+    def _num_for_abstract(self, abstract_id: int) -> int | None:
+        for num in self.root.findall(W + "num"):
+            num_id = self._int_attr(num, "numId")
+            if num_id is None or num_id == 0:
+                continue
+            abstract_ref = num.find(W + "abstractNumId")
+            if abstract_ref is None:
+                continue
+            try:
+                ref_id = int(abstract_ref.get(W + "val") or "")
+            except (TypeError, ValueError):
+                continue
+            if ref_id == abstract_id:
+                return num_id
+        return None
+
+    def _next_abstract_id(self) -> int:
+        values = [
+            value
+            for value in (self._int_attr(abstract, "abstractNumId") for abstract in self.root.findall(W + "abstractNum"))
+            if value is not None
+        ]
+        return max(values, default=-1) + 1
+
+    def _next_num_id(self) -> int:
+        values = [
+            value
+            for value in (self._int_attr(num, "numId") for num in self.root.findall(W + "num"))
+            if value is not None and value > 0
+        ]
+        return max(values, default=0) + 1
+
+    def _append_num(self, abstract_id: int, num_id: int | None = None) -> int:
+        if num_id is None:
+            num_id = self._next_num_id()
+        num = etree.SubElement(self.root, W + "num")
+        num.set(W + "numId", str(num_id))
+        abstract_ref = etree.SubElement(num, W + "abstractNumId")
+        abstract_ref.set(W + "val", str(abstract_id))
+        self._dirty = True
+        return num_id
+
+    def _append_abstract(
+        self,
+        abstract_id: int,
+        level_text: str,
+        start: int,
+        left_twips: int,
+        hanging_twips: int,
+    ) -> None:
+        abstract = etree.Element(W + "abstractNum")
+        abstract.set(W + "abstractNumId", str(abstract_id))
+        multi_level = etree.SubElement(abstract, W + "multiLevelType")
+        multi_level.set(W + "val", "singleLevel")
+
+        level = etree.SubElement(abstract, W + "lvl")
+        level.set(W + "ilvl", "0")
+        start_el = etree.SubElement(level, W + "start")
+        start_el.set(W + "val", str(int(start)))
+        num_fmt = etree.SubElement(level, W + "numFmt")
+        num_fmt.set(W + "val", "decimal")
+        lvl_text = etree.SubElement(level, W + "lvlText")
+        lvl_text.set(W + "val", level_text)
+        lvl_jc = etree.SubElement(level, W + "lvlJc")
+        lvl_jc.set(W + "val", "left")
+        ppr = etree.SubElement(level, W + "pPr")
+        tabs = etree.SubElement(ppr, W + "tabs")
+        tab = etree.SubElement(tabs, W + "tab")
+        tab.set(W + "val", "left")
+        tab.set(W + "pos", str(left_twips))
+        ind = etree.SubElement(ppr, W + "ind")
+        ind.set(W + "left", str(left_twips))
+        ind.set(W + "hanging", str(hanging_twips))
+
+        first_num = self.root.find(W + "num")
+        if first_num is not None:
+            self.root.insert(self.root.index(first_num), abstract)
+        else:
+            self.root.append(abstract)
+        self._dirty = True
+
+    def ensure_numbering(
+        self,
+        level_text: str,
+        start: int = 1,
+        left_cm: float = 0.0,
+        hanging_cm: float = 0.0,
+    ) -> int:
+        left_twips = _cm_to_twips(left_cm)
+        hanging_twips = _cm_to_twips(hanging_cm)
+        for abstract in self.root.findall(W + "abstractNum"):
+            if not self._matches(abstract, level_text, int(start), left_twips, hanging_twips):
+                continue
+            abstract_id = self._int_attr(abstract, "abstractNumId")
+            if abstract_id is None:
+                continue
+            num_id = self._num_for_abstract(abstract_id)
+            if num_id is None:
+                num_id = self._append_num(abstract_id)
+            self._ensure_package_entries()
+            return num_id
+
+        abstract_id = self._next_abstract_id()
+        num_id = self._next_num_id()
+        self._append_abstract(abstract_id, level_text, start, left_twips, hanging_twips)
+        self._append_num(abstract_id, num_id)
+        self._ensure_package_entries()
+        return num_id
+
+    def _ensure_package_entries(self) -> None:
+        self.editor.ensure_relationship("word/numbering.xml", NUMBERING_REL_TYPE)
+        self.editor.ensure_content_type("word/numbering.xml", NUMBERING_CONTENT_TYPE)
+        if self._dirty:
+            self.pkg.set_part("word/numbering.xml", _xml_bytes(self.root))
+            self._dirty = False
 
 
 def _sections(document_root: etree._Element, create: bool = False) -> list[etree._Element]:
@@ -2051,8 +2552,18 @@ def _analyze_file(
         document_root = _read_xml_part(pkg, "word/document.xml")
         styles_root = _read_xml_part(pkg, "word/styles.xml") if pkg.has("word/styles.xml") else None
         resolver = StyleResolver(styles_root)
-        infos, paragraphs, tables = _analyze_document(document_root, resolver)
-        plan_result = build_plan_items(infos, preset, scope=scope)
+        numbering = (
+            _parse_numbering_formats(_read_xml_part(pkg, "word/numbering.xml"))
+            if pkg.has("word/numbering.xml")
+            else {}
+        )
+        infos, paragraphs, tables = _analyze_document(document_root, resolver, numbering=numbering)
+        plan_result = build_plan_items(
+            infos,
+            preset,
+            scope=scope,
+            overrides=_reference_item_overrides(infos, preset),
+        )
         warnings = [WPS_PRIVATE_WARNING] if _detect_wps_extensions(pkg) else []
         return pkg, PackageXml(pkg), document_root, infos, paragraphs, tables, plan_result, warnings
     except Exception:
@@ -2080,6 +2591,30 @@ def _process_apply_file(
         modified_tables = 0
         role_specs = preset.get("roles") or {}
 
+        reference_numbering: dict[str, Any] | None = None
+        for item in plan_result["items"]:
+            item_target = item.get("target") or {}
+            if item.get("role") != "reference_item" or not item_target.get("auto_number"):
+                continue
+            role_spec = role_specs.get("reference_item") or {}
+            numbering = role_spec.get("numbering") or {}
+            reference_numbering = {
+                "level_text": str(numbering.get("format") or item_target["auto_number"]),
+                "start": int(numbering.get("start") or 1),
+                "left_cm": float(item_target.get("left_cm", role_spec.get("left_cm", 0.0)) or 0.0),
+                "hanging_cm": float(item_target.get("hanging_cm", role_spec.get("hanging_cm", 0.0)) or 0.0),
+            }
+            break
+
+        reference_num_id: int | None = None
+        if reference_numbering is not None:
+            reference_num_id = NumberingManager(pkg, editor).ensure_numbering(
+                reference_numbering["level_text"],
+                start=reference_numbering["start"],
+                left_cm=reference_numbering["left_cm"],
+                hanging_cm=reference_numbering["hanging_cm"],
+            )
+
         if scope in ("all", "font", "paragraph", "heading", "table"):
             for info, paragraph, item in zip(infos, paragraphs, plan_result["items"]):
                 item_target = item.get("target") or {}
@@ -2095,13 +2630,24 @@ def _process_apply_file(
                     or (info.get("current") or {}).get("size_pt")
                     or 12.0
                 )
-                _apply_paragraph_target(paragraph, item_target, style_id, float(size_pt))
+                is_auto_reference = role == "reference_item" and bool(item_target.get("auto_number"))
+                numbering_ok = _apply_paragraph_target(
+                    paragraph,
+                    item_target,
+                    style_id,
+                    float(size_pt),
+                    num_id=reference_num_id if is_auto_reference else None,
+                )
+                if is_auto_reference and numbering_ok and reference_num_id is not None:
+                    _strip_reference_prefix(paragraph)
                 kw_cfg = item.get("keyword_spans")
                 if kw_cfg and scope in ("all", "font"):
                     try:
                         _apply_keyword_runs(paragraph, kw_cfg["spans"], int(kw_cfg.get("label_chars") or 0))
                     except Exception:
                         pass
+                if item_target.get("citation_superscript") and scope in ("all", "font"):
+                    _apply_citation_superscript(paragraph)
                 document_dirty = True
                 if item.get("action") == "apply":
                     modified_paras += 1

@@ -99,3 +99,30 @@ def test_attachment_and_long_numbered_sentence() -> None:
     )
     assert role == "list_item"
     assert uncertain is True
+
+
+def test_first_short_line_with_inline_citation_is_body() -> None:
+    role, uncertain, _ = classify_text("开始测试[1]开始测试我的", is_first_nonempty=True)
+    assert (role, uncertain) == ("body", False)
+    assert classify_text("开始测试[1]开始测试我的", style_name="标题")[0] == "body"
+
+    results = _roles_for(
+        [
+            "开始测试[1]开始测试我的",
+            "参考文献",
+            "[1] 张三. 文献一[J]. 学报, 2020.",
+            "[2] 李四. 文献二[J]. 学报, 2021.",
+        ]
+    )
+    assert results[0]["role"] == "body"
+
+
+def test_first_short_line_without_citation_stays_title() -> None:
+    results = _roles_for(
+        [
+            "基于深度学习的财务风险预警研究",
+            "摘要",
+            "本文研究财务风险预警模型并验证其有效性。",
+        ]
+    )
+    assert results[0]["role"] == "title"

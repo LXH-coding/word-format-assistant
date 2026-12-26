@@ -58,6 +58,46 @@ def test_validate_preset_non_mapping_rejected() -> None:
         validate_preset(["not", "a", "dict"])
 
 
+def test_validate_reference_numbering_and_citations() -> None:
+    good = validate_preset(
+        {
+            "name": "参考文献预设",
+            "roles": {
+                "reference_item": {
+                    "left_cm": 0.74,
+                    "hanging_cm": 0.74,
+                    "numbering": {"format": "[%1]", "style": "decimal", "start": 1},
+                }
+            },
+            "citations": {"superscript": True, "roles": ["body", "table_text"]},
+        }
+    )
+    assert good["roles"]["reference_item"]["left_cm"] == 0.74
+
+    bad = {
+        "name": "坏参考文献预设",
+        "roles": {
+            "reference_item": {
+                "left_cm": -0.1,
+                "numbering": {"format": "[1]", "style": "roman", "start": 0},
+            }
+        },
+        "citations": {"superscript": "yes", "roles": ["body", "skip", "missing"]},
+    }
+    with pytest.raises(PresetError) as exc_info:
+        validate_preset(bad)
+    joined = "\n".join(exc_info.value.errors)
+    for field in (
+        "roles.reference_item.left_cm",
+        "roles.reference_item.numbering.format",
+        "roles.reference_item.numbering.style",
+        "roles.reference_item.numbering.start",
+        "citations.superscript",
+        "citations.roles",
+    ):
+        assert field in joined
+
+
 def test_deep_merge_semantics() -> None:
     base = {"a": {"x": 1, "y": 2}, "list": [1, 2], "keep": True}
     override = {"a": {"y": 3, "z": 4}, "list": [9]}
