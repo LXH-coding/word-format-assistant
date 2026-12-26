@@ -263,7 +263,9 @@ def build_thesis_audit(doc: Any, plan_result: dict[str, Any], preset: dict[str, 
         if n_ref and recent2 == 0:
             sec11_notes.append("未在条目中检测到 2025-2026 年文献，审查要求应含近两年的参考文献")
         sec11_notes.append(f"共识别文献条目约 {n_ref} 篇（其中外文特征明显约 {foreign} 篇、近两年 {recent2} 篇）；硕士要求≥40篇且外文≥20篇、博士≥100篇且外文≥1/2")
-    sec11_notes.append("文献条目字体宋体/TNR 小四、1.25倍行距已纳入规范；引用编号格式与著录标点请对照标准核对")
+    sec11_notes.append(
+        "文献条目已按宋体/TNR 小四、1.25倍行距、[1]自动编号、文本之前/悬挂缩进0.74cm规范，正文[n]引用自动上标；著录标点请对照标准核对"
+    )
 
     raw_items = [
         (sec1_issues, sec1_notes, found_cn_title),

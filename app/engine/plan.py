@@ -10,6 +10,7 @@ from lxml import etree
 from app.com.connect import OfficeError, retry
 from app.com.doc import collect_para_infos, para_text
 from app.engine.snapshot import flat_opc_to_docx_bytes
+from app.rules.citations import CITATION_RE
 from app.rules.roles import classify_paragraphs
 from app.rules.spec import ROLE_LABELS, get_installed_fonts, resolve_fonts
 
@@ -26,6 +27,8 @@ PARA_KEYS = (
     "left_chars",
     "right_chars",
     "hanging_chars",
+    "left_cm",
+    "hanging_cm",
     "space_before_pt",
     "space_after_pt",
     "space_before_lines",
@@ -45,6 +48,10 @@ FIELD_LABELS = {
     "left_chars": "左缩进(字符)",
     "right_chars": "右缩进(字符)",
     "hanging_chars": "悬挂缩进(字符)",
+    "left_cm": "文本之前(cm)",
+    "hanging_cm": "悬挂缩进(cm)",
+    "auto_number": "自动编号",
+    "citation_superscript": "引用上标",
     "space_before_pt": "段前(pt)",
     "space_after_pt": "段后(pt)",
     "space_before_lines": "段前(行)",
@@ -158,6 +165,10 @@ def values_equal(key: str, current: Any, target: Any) -> bool:
         return bool(current) == bool(target)
     if key in ("first_line_chars", "left_chars", "right_chars", "hanging_chars"):
         return _num_eq(current, target, 0.05)
+    if key in ("left_cm", "hanging_cm"):
+        return _num_eq(current, target, 0.02)
+    if key == "citation_superscript":
+        return bool(current) == bool(target)
     if key == "bold":
         return bool(current) == bool(target)
     if key == "outline_level":
@@ -184,6 +195,10 @@ def _fmt_value(key: str, value: Any) -> str:
         return "正文文本" if int(value) == 10 else f"{int(value)} 级"
     if key == "page_break_before":
         return "开启" if value else "关闭"
+    if key in ("left_cm", "hanging_cm"):
+        return f"{float(value):.2f}cm"
+    if key == "citation_superscript":
+        return "上标" if value else "非上标"
     return str(value)
 
 
@@ -207,6 +222,8 @@ def build_plan_items(
     if scope not in SCOPES:
         raise ValueError(f"不支持的范围: {scope}")
     preset_roles = preset.get("roles") or {}
+    citations = preset.get("citations") or {}
+    citation_roles = set(citations.get("roles") or [])
     guesses = classify_paragraphs(infos)
     normalized_overrides: dict[int, str] = {}
     for k, v in (overrides or {}).items():
@@ -250,6 +267,18 @@ def build_plan_items(
         target = target_for_scope(role, role_spec, scope, in_table=in_table)
         if is_row_end_marker:
             target = {}
+        if target and scope in ("all", "paragraph") and role == "reference_item":
+            numbering = role_spec.get("numbering")
+            if isinstance(numbering, dict) and numbering.get("format"):
+                target["auto_number"] = str(numbering["format"])
+        if (
+            target
+            and citations.get("superscript")
+            and scope in ("all", "font")
+            and role in citation_roles
+            and CITATION_RE.search(raw_text)
+        ):
+            target["citation_superscript"] = True
 
         if not target:
             action = "skip"
@@ -330,7 +359,11 @@ def compute_plan(
 ) -> dict[str, Any]:
     fonts = get_installed_fonts(app or doc.Application)
     resolved_preset, font_warnings = resolve_fonts(preset, fonts)
-    infos = collect_para_infos(doc, resolved_preset.get("roles") or {})
+    infos = collect_para_infos(
+        doc,
+        resolved_preset.get("roles") or {},
+        citations=resolved_preset.get("citations"),
+    )
     result = build_plan_items(infos, resolved_preset, scope=scope, overrides=overrides)
 
     tables_total = 0

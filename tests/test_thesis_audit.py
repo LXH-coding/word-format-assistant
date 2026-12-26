@@ -34,6 +34,15 @@ def test_thesis_general_preset_matches_11_class_spec() -> None:
     assert roles["caption_figure"]["size_pt"] == 10.5 and roles["caption_figure"]["bold"] is True
     assert roles["caption_table"]["bold"] is True and roles["caption_table"]["left_chars"] == 0
     assert roles["reference_item"]["size_pt"] == 12
+    assert roles["reference_item"]["left_cm"] == 0.74
+    assert roles["reference_item"]["hanging_cm"] == 0.74
+    assert roles["reference_item"]["numbering"] == {
+        "format": "[%1]",
+        "style": "decimal",
+        "start": 1,
+    }
+    assert p["citations"]["superscript"] is True
+    assert "body" in p["citations"]["roles"]
     assert roles["keywords_cn"]["keyword_label_size_pt"] == 14 and roles["keywords_cn"]["keyword_body_size_pt"] == 12
     assert p["table"]["style"] == "three_line"
     assert p["table"]["top_pt"] == 1.5 and p["table"]["header_line_pt"] == 1.0

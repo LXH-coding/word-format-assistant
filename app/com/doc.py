@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from app.com.connect import retry
+from app.rules.citations import CITATION_RE
 
 WD_COLOR_AUTOMATIC = -16777216
 
@@ -79,6 +81,62 @@ def para_text(para: Any) -> str:
     return raw.rstrip("\r\x07\x0b\x0c")
 
 
+def citation_ranges(doc: Any, rng: Any) -> list[tuple[int, int]]:
+    """Return actual COM ranges for citations in a paragraph range.
+
+    Range.Text omits hidden field-code characters while Range positions include
+    them, so string offsets are wrong for paragraphs containing fields such as
+    REF cross-references. Find searches the visible text and returns the exact
+    range of the matching text, including a field result.
+    """
+    try:
+        text = str(rng.Text or "").rstrip("\r\x07\x0b\x0c")
+    except Exception:
+        return []
+    matches = list(CITATION_RE.finditer(text))
+    if not matches:
+        return []
+
+    doc_range = getattr(doc, "Range", None) if doc is not None else None
+    if callable(doc_range):
+        try:
+            search_end = int(rng.End)
+            cursor = int(rng.Start)
+        except Exception:
+            search_end = 0
+            cursor = 0
+        found: list[tuple[int, int]] = []
+        ok = True
+        for match in matches:
+            needle = match.group(0)
+            try:
+                search = doc_range(cursor, search_end)
+                find = search.Find
+                try:
+                    find.ClearFormatting()
+                except Exception:
+                    pass
+                try:
+                    find.MatchWildcards = False
+                except Exception:
+                    pass
+                hit = find.Execute(FindText=needle, Forward=True, Wrap=0)
+                matched_text = str(search.Text or "").rstrip("\r\x07\x0b\x0c")
+            except Exception:
+                ok = False
+                break
+            if not hit or matched_text != needle:
+                ok = False
+                break
+            found.append((int(search.Start), int(search.End)))
+            cursor = int(search.End)
+        if ok:
+            return found
+
+    base = int(rng.Start)
+    return [(base + match.start(), base + match.end()) for match in matches]
+
+
 def is_in_table(para: Any) -> bool:
     try:
         return bool(para.Range.Information(12))
@@ -151,6 +209,46 @@ def read_para_state(para: Any, spec: dict[str, Any] | None = None) -> dict[str, 
         safe("hanging_chars", read_hanging)
     if "left_chars" in spec or not spec:
         safe("left_chars", lambda: unit_indent("CharacterUnitLeftIndent", "LeftIndent"))
+    if "left_cm" in spec or not spec:
+        def read_left_cm():
+            value = float(pf.LeftIndent)
+            if abs(value) >= 100000:
+                return None
+            return round(value * 2.54 / 72.0, 2)
+
+        safe("left_cm", read_left_cm)
+    if "hanging_cm" in spec or not spec:
+        def read_hanging_cm():
+            value = float(pf.FirstLineIndent)
+            if abs(value) >= 100000:
+                return None
+            if value >= 0:
+                return 0.0
+            return round(abs(value) * 2.54 / 72.0, 2)
+
+        safe("hanging_cm", read_hanging_cm)
+    if "auto_number" in spec or not spec:
+        def read_auto_number():
+            list_format = rng.ListFormat
+            try:
+                if int(list_format.ListType) == 0:
+                    return None
+            except Exception:
+                pass
+            try:
+                level = list_format.ListTemplate.ListLevels(1)
+                format_text = str(level.NumberFormat or "")
+                if "%1" in format_text:
+                    return format_text
+            except Exception:
+                pass
+            list_string = str(list_format.ListString or "")
+            if not list_string:
+                return None
+            normalized = re.sub(r"\d+", "%1", list_string)
+            return normalized or None
+
+        safe("auto_number", read_auto_number)
     if "right_chars" in spec or not spec:
         safe("right_chars", lambda: unit_indent("CharacterUnitRightIndent", "RightIndent"))
     if "space_before_pt" in spec or not spec:
@@ -186,24 +284,63 @@ def read_para_state(para: Any, spec: dict[str, Any] | None = None) -> dict[str, 
     return state
 
 
-def collect_para_infos(doc: Any, preset_roles: dict[str, Any]) -> list[dict[str, Any]]:
+def collect_para_infos(
+    doc: Any,
+    preset_roles: dict[str, Any],
+    citations: dict | None = None,
+) -> list[dict[str, Any]]:
     paragraphs = doc.Paragraphs
     total = int(paragraphs.Count)
     union_spec: dict[str, Any] = {}
     for spec in preset_roles.values():
         if isinstance(spec, dict) and spec:
             union_spec.update(spec)
+    reference_spec = preset_roles.get("reference_item")
+    track_reference_numbering = isinstance(reference_spec, dict) and isinstance(
+        reference_spec.get("numbering"), dict
+    )
     infos: list[dict[str, Any]] = []
+    in_references = False
     for index in range(1, total + 1):
         para = retry(lambda i=index: paragraphs(i), action="读取段落")
         text = para_text(para)
+        style_name = style_name_of(para)
+        compact_text = re.sub(r"\s+", "", text).casefold()
+        if compact_text in ("参考文献", "references"):
+            in_references = True
+        elif (
+            in_references
+            and text.strip()
+            and re.match(r"^(?:heading|标题)\s*[1-3]$", style_name.strip(), re.IGNORECASE)
+        ):
+            in_references = False
+        current = read_para_state(para, union_spec)
+        if track_reference_numbering and in_references and text.strip():
+            current.update(read_para_state(para, {"auto_number": True}))
         info_item: dict[str, Any] = {
             "para_index": index,
             "text": text,
-            "style_name": style_name_of(para),
+            "style_name": style_name,
             "in_table": is_in_table(para),
-            "current": read_para_state(para, union_spec),
+            "current": current,
         }
+        if isinstance(citations, dict) and citations.get("superscript"):
+            rng = para.Range
+            ranges = citation_ranges(doc, rng)
+            if ranges:
+                all_superscript = True
+                try:
+                    for start, end in ranges:
+                        sub = rng.Duplicate
+                        sub.SetRange(start, end)
+                        value = sub.Font.Superscript
+                        if not (value is True or value == -1):
+                            all_superscript = False
+                            break
+                except Exception:
+                    all_superscript = False
+                info_item["citation_superscript"] = all_superscript
+                info_item["current"]["citation_superscript"] = all_superscript
         import re as _re
         m = _re.match(r"\s*(关键词|关键字|Keywords?|KEYWORDS?\s*)\s*[:：]?", text)
         if m:

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from app.com.connect import OfficeError, attach, com_apartment, retry
-from app.com.doc import ALIGN_TO_WD, is_in_table, resolve_style
+from app.com.doc import ALIGN_TO_WD, citation_ranges, is_in_table, resolve_style
 from app.com.undo import UndoGroup
 from app.engine.plan import compute_plan, verify_fingerprints
 from app.engine.snapshot import save_snapshot
@@ -19,6 +20,9 @@ SCOPE_LABELS = {
 }
 
 _PAPER_TO_WD = {"Letter": 1, "A3": 6, "A4": 7}
+_CM_TO_PT = 72.0 / 2.54
+_REFERENCE_LABEL_RE = re.compile(r"^\s*\[\d+\][\s\u3000]*")
+_REFERENCE_LIST_STRING_RE = re.compile(r"^\s*\[\d+\]")
 
 
 def _line_width_enum(pt: float) -> int:
@@ -94,7 +98,12 @@ def _apply_para_format(pf: Any, target: dict[str, Any], size_pt: float, warnings
         except Exception as exc:
             warnings.append(f"行距设置失败：{exc}")
 
-    if "first_line_chars" in target and not ("hanging_chars" in target and target["hanging_chars"]):
+    hanging_cm = "hanging_cm" in target
+    if (
+        "first_line_chars" in target
+        and not hanging_cm
+        and not ("hanging_chars" in target and target["hanging_chars"])
+    ):
         val = float(target["first_line_chars"])
         try:
             pf.CharacterUnitFirstLineIndent = val
@@ -104,7 +113,7 @@ def _apply_para_format(pf: Any, target: dict[str, Any], size_pt: float, warnings
             except Exception as exc:
                 warnings.append(f"首行缩进设置失败：{exc}")
 
-    if "hanging_chars" in target:
+    if "hanging_chars" in target and not hanging_cm:
         val = float(target["hanging_chars"])
         try:
             pf.CharacterUnitFirstLineIndent = -val if val else 0.0
@@ -114,11 +123,25 @@ def _apply_para_format(pf: Any, target: dict[str, Any], size_pt: float, warnings
             except Exception as exc:
                 warnings.append(f"悬挂缩进设置失败：{exc}")
 
+    if hanging_cm:
+        try:
+            pf.FirstLineIndent = -float(target["hanging_cm"]) * _CM_TO_PT
+        except Exception as exc:
+            warnings.append(f"悬挂缩进设置失败：{exc}")
+
+    if "left_cm" in target:
+        try:
+            pf.LeftIndent = float(target["left_cm"]) * _CM_TO_PT
+        except Exception as exc:
+            warnings.append(f"左缩进设置失败：{exc}")
+
     for key, char_attr, pt_attr in (
         ("left_chars", "CharacterUnitLeftIndent", "LeftIndent"),
         ("right_chars", "CharacterUnitRightIndent", "RightIndent"),
     ):
         if key in target:
+            if key == "left_chars" and "left_cm" in target:
+                continue
             val = float(target[key])
             try:
                 setattr(pf, char_attr, val)
@@ -177,6 +200,169 @@ def _apply_para_format(pf: Any, target: dict[str, Any], size_pt: float, warnings
             pf.OutlineLevel = int(target["outline_level"])
         except Exception:
             pass
+
+
+def _strip_leading_reference_label(rng: Any) -> str | None:
+    try:
+        text = str(rng.Text or "").rstrip("\r\x07\x0b\x0c")
+    except Exception:
+        return None
+    match = _REFERENCE_LABEL_RE.match(text)
+    if not match:
+        return None
+    prefix = match.group(0)
+    try:
+        start = int(rng.Start)
+        try:
+            end_limit = int(rng.End)
+        except Exception:
+            end_limit = start + len(text)
+        end = min(start + len(prefix), end_limit)
+        if end <= start:
+            return None
+        sub = rng.Duplicate
+        sub.SetRange(start, end)
+        sub.Delete()
+    except Exception:
+        return None
+    return prefix
+
+
+def _restore_reference_prefix(rng: Any, prefix: str, warnings: list[str]) -> None:
+    try:
+        rng.InsertBefore(prefix)
+        return
+    except Exception:
+        pass
+    try:
+        rng.Text = prefix + str(rng.Text or "")
+    except Exception as exc:
+        warnings.append(f"参考文献编号回退失败：{exc}")
+
+
+def _set_reference_indents(rng: Any, left_cm: float, warnings: list[str]) -> None:
+    try:
+        paragraph_format = rng.ParagraphFormat
+        paragraph_format.LeftIndent = float(left_cm) * _CM_TO_PT
+        paragraph_format.FirstLineIndent = -float(left_cm) * _CM_TO_PT
+    except Exception as exc:
+        warnings.append(f"参考文献缩进设置失败：{exc}")
+
+
+def _apply_reference_numbering(
+    doc: Any,
+    rng: Any,
+    format_text: str,
+    left_cm: float,
+    continue_previous: bool,
+    warnings: list[str],
+    template: Any | None = None,
+    force: bool = False,
+) -> tuple[bool, Any | None]:
+    try:
+        list_format = rng.ListFormat
+    except Exception as exc:
+        warnings.append(f"参考文献自动编号失败：{exc}")
+        _set_reference_indents(rng, left_cm, warnings)
+        return False, template
+
+    if not force:
+        try:
+            if _REFERENCE_LIST_STRING_RE.match(str(list_format.ListString or "")):
+                return True, template if template is not None else list_format.ListTemplate
+        except Exception:
+            pass
+
+    if template is None:
+        try:
+            list_format.ApplyNumberDefault()
+            template = list_format.ListTemplate
+            level = template.ListLevels(1)
+            level.NumberFormat = str(format_text)
+            level.NumberStyle = 0
+            level.NumberPosition = 0
+            level.TextPosition = float(left_cm) * _CM_TO_PT
+            try:
+                level.TrailingCharacter = 0
+            except Exception:
+                pass
+            try:
+                level.Alignment = 0
+            except Exception:
+                pass
+        except Exception as exc:
+            warnings.append(f"参考文献自动编号失败：{exc}")
+            try:
+                list_format.RemoveNumbers()
+            except Exception:
+                pass
+            _set_reference_indents(rng, left_cm, warnings)
+            return False, None
+
+    last_error: Exception | None = None
+    apply_with_level = getattr(list_format, "ApplyListTemplateWithLevel", None)
+    if callable(apply_with_level):
+        try:
+            apply_with_level(template, bool(continue_previous), 2)
+            return True, template
+        except Exception as exc:
+            last_error = exc
+
+    apply_template = getattr(list_format, "ApplyListTemplate", None)
+    if callable(apply_template):
+        try:
+            apply_template(template, bool(continue_previous), 2, 2)
+            return True, template
+        except Exception as exc:
+            last_error = exc
+
+    if not callable(apply_with_level) and not callable(apply_template):
+        # ApplyNumberDefault plus ListTemplate customization already applies the list.
+        return True, template
+
+    warnings.append(f"参考文献自动编号失败：{last_error or '列表模板应用接口不可用'}")
+    try:
+        list_format.RemoveNumbers()
+    except Exception:
+        pass
+    _set_reference_indents(rng, left_cm, warnings)
+    return False, template
+
+
+def _apply_citation_superscript(doc: Any, rng: Any, warnings: list[str]) -> int:
+    ranges = citation_ranges(doc, rng)
+    applied = 0
+    for start, end in ranges:
+        try:
+            sub = rng.Duplicate
+            sub.SetRange(start, end)
+            sub.Font.Superscript = -1
+            applied += 1
+        except Exception as exc:
+            warnings.append(f"引用上标设置失败：{exc}")
+    return applied
+
+
+def _reference_blocks(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    blocks: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
+    previous_index: int | None = None
+    for item in items:
+        target = item.get("target") or {}
+        if item.get("role") != "reference_item" or not target.get("auto_number"):
+            continue
+        try:
+            para_index = int(item["para_index"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if current and previous_index is not None and para_index != previous_index + 1:
+            blocks.append(current)
+            current = []
+        current.append(item)
+        previous_index = para_index
+    if current:
+        blocks.append(current)
+    return blocks
 
 
 def _apply_page_and_header_footer(
@@ -435,6 +621,63 @@ def apply_to_open_doc(
                 style_cache: dict[tuple[str, Any], Any] = {}
                 if scope in ("all", "font", "paragraph", "heading", "table"):
                     paragraphs = doc.Paragraphs
+                    reference_template: Any | None = None
+                    next_reference_number = 1
+                    for block in _reference_blocks(plan_result.get("items") or []):
+                        if all(
+                            (item.get("current") or {}).get("auto_number")
+                            == (item.get("target") or {}).get("auto_number")
+                            for item in block
+                        ):
+                            continue
+                        stripped: list[tuple[Any, str | None]] = []
+                        try:
+                            block_paras = []
+                            for item in block:
+                                block_idx = int(item["para_index"])
+                                block_para = retry(
+                                    lambda i=block_idx: paragraphs(i),
+                                    action="读取参考文献段落",
+                                )
+                                stripped.append(
+                                    (block_para, _strip_leading_reference_label(block_para.Range))
+                                )
+                                block_paras.append(block_para)
+                            block_target = block[0].get("target") or {}
+                            block_range = doc.Range(
+                                int(block_paras[0].Range.Start),
+                                int(block_paras[-1].Range.End),
+                            )
+                            if reference_template is not None:
+                                try:
+                                    reference_template.ListLevels(1).StartAt = next_reference_number
+                                except Exception:
+                                    pass
+                            numbering_ok, reference_template = _apply_reference_numbering(
+                                doc,
+                                block_range,
+                                str(block_target.get("auto_number") or "[%1]"),
+                                float(block_target.get("left_cm") or 0.74),
+                                False,
+                                warnings,
+                                template=reference_template,
+                                force=True,
+                            )
+                            if numbering_ok:
+                                next_reference_number += len(block_paras)
+                            else:
+                                for block_para, prefix in stripped:
+                                    if prefix:
+                                        _restore_reference_prefix(
+                                            block_para.Range, prefix, warnings
+                                        )
+                        except Exception as exc:
+                            warnings.append(f"参考文献自动编号失败：{exc}")
+                            for block_para, prefix in stripped:
+                                if prefix:
+                                    _restore_reference_prefix(
+                                        block_para.Range, prefix, warnings
+                                    )
                     for item in plan_result.get("items") or []:
                         target = item.get("target") or {}
                         role = item.get("role")
@@ -445,6 +688,12 @@ def apply_to_open_doc(
                             para = retry(lambda i=idx: paragraphs(i), action="读取段落")
                             rng = para.Range
                             in_table = is_in_table(para)
+                            current = item.get("current") or {}
+                            current_size = (
+                                current.get("size_pt")
+                                if isinstance(current, dict)
+                                else getattr(current, "size_pt", None)
+                            )
 
                             if scope == "all" and not in_table:
                                 style_name = (role_specs.get(role) or {}).get("style_name")
@@ -477,7 +726,14 @@ def apply_to_open_doc(
                                         _apply_font(br, body_font, scope, warnings)
                                 except Exception as exc:
                                     warnings.append(f"第 {idx} 段关键词局部格式设置失败：{exc}")
-                            _apply_para_format(para.Format, target, float(target.get("size_pt") or 12), warnings)
+                            _apply_para_format(
+                                para.Format,
+                                target,
+                                float(target.get("size_pt") or current_size or 12),
+                                warnings,
+                            )
+                            if target.get("citation_superscript") and role != "reference_item":
+                                _apply_citation_superscript(doc, rng, warnings)
                             if item.get("action") == "apply":
                                 modified_paras += 1
                         except Exception as exc:
