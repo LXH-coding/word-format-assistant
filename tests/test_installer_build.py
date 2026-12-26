@@ -113,7 +113,7 @@ def test_write_version_info_round_trip(tmp_path: Path) -> None:
 
 def test_installer_iss_static_contract() -> None:
     script = (ROOT / "scripts" / "installer.iss").read_text(encoding="utf-8-sig")
-    assert '#define AppVersion "0.2.1"' in script
+    assert '#define AppVersion "0.2.2"' in script
     assert '#define AppExePath SourcePath + "..\\dist\\word-format-assistant.exe"' in script
     assert '#define OutputDir SourcePath + "..\\release"' in script
     assert "AppPublisher=LXH" in script
