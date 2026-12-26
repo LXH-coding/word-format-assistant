@@ -9,6 +9,8 @@ type UpdateBusyAction = '' | 'check' | 'install' | 'exit' | 'dismiss';
 
 interface SettingsPanelProps {
   onClose: () => void;
+  updateState: UpdateState | null;
+  onUpdateStateChange: (next: UpdateState) => void;
   presets: PresetItem[];
   presetId: string;
   onSelectPreset: (id: string) => void;
@@ -84,6 +86,8 @@ function SettingSwitch({
 
 export default function SettingsPanel({
   onClose,
+  updateState,
+  onUpdateStateChange,
   presets,
   presetId,
   onSelectPreset,
@@ -105,14 +109,12 @@ export default function SettingsPanel({
   const [presetBusyId, setPresetBusyId] = useState('');
   const [openingDir, setOpeningDir] = useState<DataDirKind | null>(null);
 
-  const [updateState, setUpdateState] = useState<UpdateState | null>(null);
   const [updateBusy, setUpdateBusy] = useState<UpdateBusyAction>('');
   const [updateActionError, setUpdateActionError] = useState('');
   const [updateNotice, setUpdateNotice] = useState('');
   const [copyStatus, setCopyStatus] = useState<'' | 'copied' | 'error'>('');
 
   const mountedRef = useRef(true);
-  const updateMutationRef = useRef(0);
   const copyTimerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
@@ -148,38 +150,8 @@ export default function SettingsPanel({
 
   const applyUpdateState = (next: UpdateState) => {
     if (!mountedRef.current) return;
-    updateMutationRef.current += 1;
-    setUpdateState(next);
+    onUpdateStateChange(next);
   };
-
-  useEffect(() => {
-    let cancelled = false;
-    let timer: number | undefined;
-
-    const poll = async () => {
-      const mutationAtStart = updateMutationRef.current;
-      let next: UpdateState | null = null;
-      try {
-        const response = await callApi<{ state: UpdateState }>('get_update_state');
-        next = response.state ?? null;
-      } catch {
-        next = null;
-      }
-      if (cancelled || !mountedRef.current) return;
-      if (next && mutationAtStart === updateMutationRef.current) {
-        setUpdateState(next);
-      }
-      const delay =
-        next && (next.status === 'checking' || next.status === 'downloading') ? 500 : 3000;
-      timer = window.setTimeout(() => void poll(), delay);
-    };
-
-    void poll();
-    return () => {
-      cancelled = true;
-      if (timer !== undefined) window.clearTimeout(timer);
-    };
-  }, []);
 
   const handleOnTopToggle = async () => {
     if (busy || onTopBusy) return;

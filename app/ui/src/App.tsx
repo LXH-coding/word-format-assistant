@@ -14,6 +14,7 @@ import type {
   PresetItem,
   RoleOption,
   ScopeKey,
+  UpdateState,
 } from './types';
 import {
   planConfirmCount,
@@ -37,6 +38,7 @@ import PlanWorkbench from './components/PlanWorkbench';
 import ReportView from './components/ReportView';
 import SettingsPanel from './components/SettingsPanel';
 import TemplateModal from './components/TemplateModal';
+import UpdatePromptModal from './components/UpdatePromptModal';
 
 type ViewKey = 'home' | 'report' | 'plan' | 'done';
 type PlanOrigin = 'home' | 'report' | null;
@@ -85,6 +87,9 @@ export default function App() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [batchOpen, setBatchOpen] = useState(false);
+  const [updateState, setUpdateState] = useState<UpdateState | null>(null);
+  const [updatePromptBusy, setUpdatePromptBusy] = useState(false);
+  const [updatePromptError, setUpdatePromptError] = useState('');
 
   const busy = busyAction !== '';
   const view: ViewKey = applyResult ? 'done' : plan ? 'plan' : report ? 'report' : 'home';
@@ -101,6 +106,8 @@ export default function App() {
   const docKeyRef = useRef('');
   const viewRef = useRef<ViewKey>('home');
   const sidebarBusyRef = useRef(false);
+  const updateMutationRef = useRef(0);
+  const updatePromptVersionRef = useRef('');
   docKeyRef.current = docKey;
   viewRef.current = view;
 
@@ -185,6 +192,78 @@ export default function App() {
     }, 5000);
     return () => window.clearInterval(id);
   }, [ready, refreshDocs]);
+
+  const applyUpdateState = useCallback((next: UpdateState) => {
+    updateMutationRef.current += 1;
+    setUpdateState(next);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+
+    const poll = async () => {
+      const mutationAtStart = updateMutationRef.current;
+      let next: UpdateState | null = null;
+      try {
+        const response = await callApi<{ state: UpdateState }>('get_update_state');
+        next = response.state ?? null;
+      } catch {
+        next = null;
+      }
+      if (cancelled) return;
+      if (
+        next &&
+        mutationAtStart === updateMutationRef.current &&
+        next.status === 'ready' &&
+        !next.dismissed &&
+        !next.pending_on_exit &&
+        next.can_install &&
+        next.version &&
+        next.version !== updatePromptVersionRef.current
+      ) {
+        updatePromptVersionRef.current = next.version;
+        setUpdatePromptError('');
+      }
+      if (next && mutationAtStart === updateMutationRef.current) {
+        setUpdateState(next);
+      }
+      const delay =
+        next && (next.status === 'checking' || next.status === 'downloading') ? 500 : 3000;
+      timer = window.setTimeout(() => void poll(), delay);
+    };
+
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, []);
+
+  const handleUpdatePromptAction = async (action: 'install' | 'exit' | 'dismiss') => {
+    if (updatePromptBusy) return;
+    setUpdatePromptBusy(true);
+    setUpdatePromptError('');
+    try {
+      const method =
+        action === 'install'
+          ? 'install_update_now'
+          : action === 'exit'
+            ? 'install_update_on_exit'
+            : 'dismiss_update';
+      const response = await callApi<{ state?: UpdateState; message?: string }>(method);
+      if (response.state) applyUpdateState(response.state);
+      if (action === 'install') {
+        setNotice('正在重启并安装更新…');
+      } else if (action === 'exit') {
+        setNotice(response.message || '已登记退出时安装，关闭窗口后自动更新');
+      }
+    } catch (err) {
+      setUpdatePromptError(errorMessage(err));
+    } finally {
+      setUpdatePromptBusy(false);
+    }
+  };
 
   const resetResultViews = () => {
     setPlan(null);
@@ -966,6 +1045,8 @@ export default function App() {
       {sidebarOpen && (
         <SettingsPanel
           onClose={() => void setSidebarOpenSafe(false)}
+          updateState={updateState}
+          onUpdateStateChange={applyUpdateState}
           presets={presets}
           presetId={presetId}
           onSelectPreset={handleSettingsSelectPreset}
@@ -1094,6 +1175,25 @@ export default function App() {
         presets={presets}
         initialPresetId={presetId}
       />
+
+      {updateState &&
+        updateState.status === 'ready' &&
+        !updateState.dismissed &&
+        !updateState.pending_on_exit &&
+        updateState.can_install &&
+        updateState.version === updatePromptVersionRef.current && (
+          <UpdatePromptModal
+            state={updateState}
+            busy={updatePromptBusy}
+            error={updatePromptError}
+            onAction={(action) => void handleUpdatePromptAction(action)}
+            onOpenSettings={() => {
+              setUpdatePromptError('');
+              updatePromptVersionRef.current = '';
+              void setSidebarOpenSafe(true);
+            }}
+          />
+        )}
     </div>
   );
 }
