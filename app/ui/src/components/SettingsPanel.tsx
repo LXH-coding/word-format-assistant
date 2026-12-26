@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { callApi } from '../api';
 import logoUrl from '../assets/logo.png';
 import type { PresetItem, SettingsOverview, UpdateState } from '../types';
-import { IconCopy, IconImport, IconRefresh, IconX, Spinner } from '../icons';
+import { IconImport, IconRefresh, IconX, Spinner } from '../icons';
 
 type DataDirKind = 'presets' | 'backups' | 'logs';
 type UpdateBusyAction = '' | 'check' | 'install' | 'exit' | 'dismiss';
@@ -20,8 +20,6 @@ interface SettingsPanelProps {
   busy: boolean;
   bootstrapVersion: string;
 }
-
-const DEFAULT_REPO_URL = 'https://github.com/LXH-coding/word-format-assistant';
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -109,17 +107,13 @@ export default function SettingsPanel({
   const [updateBusy, setUpdateBusy] = useState<UpdateBusyAction>('');
   const [updateActionError, setUpdateActionError] = useState('');
   const [updateNotice, setUpdateNotice] = useState('');
-  const [copyStatus, setCopyStatus] = useState<'' | 'copied' | 'error'>('');
-
   const mountedRef = useRef(true);
   const updateMutationRef = useRef(0);
-  const copyTimerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
     };
   }, []);
 
@@ -339,56 +333,12 @@ export default function SettingsPanel({
   const currentVersion =
     updateState?.current_version || overview?.version || bootstrapVersion || '—';
   const publisher = overview?.publisher || 'LXH';
-  const repoUrl = overview?.repo_url || DEFAULT_REPO_URL;
   const customPresets = presets.filter((preset) => !preset.builtin);
   const backupSummary = overview
     ? `备份文件：${overview.backup?.count ?? 0} 个 · ${formatBytes(overview.backup?.total_bytes ?? 0)}`
     : overviewLoading
       ? '备份文件：读取中…'
       : '备份文件：暂无数据';
-
-  const handleCopyRepoUrl = async () => {
-    let copied = false;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(repoUrl);
-        copied = true;
-      }
-    } catch {
-      copied = false;
-    }
-
-    if (!copied) {
-      let textarea: HTMLTextAreaElement | null = null;
-      try {
-        textarea = document.createElement('textarea');
-        textarea.value = repoUrl;
-        textarea.setAttribute('readonly', '');
-        textarea.style.position = 'fixed';
-        textarea.style.opacity = '0';
-        textarea.style.pointerEvents = 'none';
-        document.body.appendChild(textarea);
-        textarea.focus();
-        textarea.select();
-        copied = document.execCommand('copy');
-      } catch {
-        copied = false;
-      } finally {
-        textarea?.remove();
-      }
-    }
-
-    if (!mountedRef.current) return;
-    if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
-    if (copied) {
-      setCopyStatus('copied');
-      copyTimerRef.current = window.setTimeout(() => {
-        if (mountedRef.current) setCopyStatus('');
-      }, 1800);
-    } else {
-      setCopyStatus('error');
-    }
-  };
 
   const renderUpdateStatus = () => {
     const status = updateState?.status || 'idle';
@@ -710,14 +660,8 @@ export default function SettingsPanel({
             软件更新
           </h3>
           <div className="surface-card p-2.5">
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="text-[12px] font-semibold text-slate-800 tabular-nums">
-                v{currentVersion}
-              </span>
-              <span className="shrink-0 text-[10.5px] text-slate-500">GitHub Releases</span>
-            </div>
-            <div className="mt-0.5 text-[10.5px] leading-relaxed text-slate-500">
-              公开更新源 · GitHub Releases（免 Token）
+            <div className="text-[12px] font-semibold text-slate-800 tabular-nums">
+              v{currentVersion}
             </div>
             <div
               data-testid="update-inline-status"
@@ -774,34 +718,6 @@ export default function SettingsPanel({
                   Word 排版助手 v{currentVersion}
                 </div>
                 <div className="text-[10.5px] text-slate-500">发布者：{publisher}</div>
-              </div>
-            </div>
-            <div className="mt-2.5 border-t border-slate-100 pt-2.5">
-              <div className="text-[10.5px] font-medium text-slate-500">项目仓库</div>
-              <div className="selectable mt-0.5 break-all text-[10.5px] leading-relaxed text-slate-600">
-                {repoUrl}
-              </div>
-              <div className="mt-2 flex items-center gap-2">
-                <button
-                  type="button"
-                  data-testid="copy-repo-url"
-                  onClick={() => void handleCopyRepoUrl()}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-[10.5px] text-slate-600 transition hover:border-slate-300 hover:bg-slate-50"
-                >
-                  <IconCopy className="h-3 w-3" />
-                  复制链接
-                </button>
-                {copyStatus && (
-                  <span
-                    data-testid="copy-repo-feedback"
-                    aria-live="polite"
-                    className={`text-[10.5px] ${
-                      copyStatus === 'copied' ? 'text-emerald-600' : 'text-red-600'
-                    }`}
-                  >
-                    {copyStatus === 'copied' ? '已复制' : '复制失败'}
-                  </span>
-                )}
               </div>
             </div>
           </div>
