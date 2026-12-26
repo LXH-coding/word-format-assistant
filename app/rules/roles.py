@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from app.rules.citations import CITATION_RE
 from app.rules.spec import ROLES, ROLE_LABELS
 
 __all__ = ["ROLES", "ROLE_LABELS", "classify_paragraphs", "classify_text"]
@@ -114,7 +115,7 @@ def classify_text(
     hs = _RE_HEADING_STYLE.match(style_name.strip()) if style_name else None
     if hs:
         return f"heading{hs.group(1)}", False, f"当前样式为 {style_name}"
-    if style_name in ("Title", "标题"):
+    if style_name in ("Title", "标题") and not CITATION_RE.search(t):
         return "title", False, "当前样式为标题样式"
     if style_name in ("Caption", "题注"):
         return "caption_table", True, "当前样式为题注（图题/表题待确认）"
@@ -127,7 +128,12 @@ def classify_text(
     if _RE_TOC_STYLE.match(style_name.strip()):
         return "toc_item", False, f"当前样式为 {style_name}"
 
-    if is_first_nonempty and len(t) <= 45 and not t.endswith("。"):
+    if (
+        is_first_nonempty
+        and len(t) <= 45
+        and not t.endswith("。")
+        and not CITATION_RE.search(t)
+    ):
         return "title", False, "首个短行且无句号"
 
     if align == "right" and near_end and len(t) <= 30 and not t.endswith("。"):
