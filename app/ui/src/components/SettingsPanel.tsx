@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { callApi } from '../api';
 import logoUrl from '../assets/logo.png';
-import type { PresetItem, SettingsOverview, UpdateState } from '../types';
+import type { DataDirKind, PresetItem, SettingsOverview, UpdateState } from '../types';
 import { IconImport, IconRefresh, IconX, Spinner } from '../icons';
 
-type DataDirKind = 'presets' | 'backups' | 'logs';
 type UpdateBusyAction = '' | 'check' | 'install' | 'exit' | 'dismiss';
 
 interface SettingsPanelProps {
@@ -123,7 +122,7 @@ export default function SettingsPanel({
     setOverviewLoading(true);
     setSettingsError('');
     try {
-      const data = await callApi<SettingsOverview>('get_settings_overview');
+      const data = await callApi('get_settings_overview');
       if (!mountedRef.current) return;
       setOverview(data);
       setAutoCheck(data.settings?.auto_check_update ?? true);
@@ -199,7 +198,7 @@ export default function SettingsPanel({
     setPresetBusyId(id);
     setSettingsError('');
     try {
-      const response = await callApi<{ presets?: PresetItem[] }>('delete_custom_preset', id);
+      const response = await callApi('delete_custom_preset', id);
       if (!mountedRef.current) return;
       const nextPresets = Array.isArray(response.presets)
         ? response.presets
@@ -237,7 +236,7 @@ export default function SettingsPanel({
     setUpdateActionError('');
     setUpdateNotice('');
     try {
-      const response = await callApi<{ state: UpdateState }>('check_update');
+      const response = await callApi('check_update');
       if (response.state) applyUpdateState(response.state);
     } catch (error) {
       if (mountedRef.current) setUpdateActionError(errorMessage(error));
@@ -252,9 +251,7 @@ export default function SettingsPanel({
     setUpdateActionError('');
     setUpdateNotice('');
     try {
-      const response = await callApi<{ state?: UpdateState; closing?: boolean }>(
-        'install_update_now',
-      );
+      const response = await callApi('install_update_now');
       if (response.state) applyUpdateState(response.state);
       if (mountedRef.current) {
         setUpdateNotice(response.closing ? '正在重启并安装更新…' : '正在启动更新安装…');
@@ -272,9 +269,7 @@ export default function SettingsPanel({
     setUpdateActionError('');
     setUpdateNotice('');
     try {
-      const response = await callApi<{ state?: UpdateState; message?: string }>(
-        'install_update_on_exit',
-      );
+      const response = await callApi('install_update_on_exit');
       if (response.state) applyUpdateState(response.state);
       if (mountedRef.current) {
         setUpdateNotice(response.message || '已登记退出时安装，关闭窗口后自动更新');
@@ -292,7 +287,7 @@ export default function SettingsPanel({
     setUpdateActionError('');
     setUpdateNotice('');
     try {
-      const response = await callApi<{ state: UpdateState }>('dismiss_update');
+      const response = await callApi('dismiss_update');
       if (response.state) applyUpdateState(response.state);
       if (mountedRef.current) setUpdateNotice('已设为稍后提醒');
     } catch (error) {

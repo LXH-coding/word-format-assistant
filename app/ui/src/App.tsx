@@ -5,7 +5,6 @@ import logoUrl from './assets/logo.png';
 import BatchPanel from './BatchPanel';
 import type {
   ApplyResult,
-  BootstrapData,
   BusyAction,
   CheckReport,
   Extraction,
@@ -116,7 +115,7 @@ export default function App() {
     pollInFlight.current = true;
     if (manual) setRefreshing(true);
     try {
-      const res = await callApi<{ docs: OpenDoc[] }>('list_documents');
+      const res = await callApi('list_documents');
       const nextDocs = res.docs || [];
       setDocs(nextDocs);
       const currentKey = docKeyRef.current;
@@ -152,7 +151,7 @@ export default function App() {
         return;
       }
       try {
-        const data = await callApi<BootstrapData>('get_bootstrap');
+        const data = await callApi('get_bootstrap');
         if (cancelled) return;
         setVersion(data.version || '');
         setPresets(data.presets || []);
@@ -206,7 +205,7 @@ export default function App() {
       const mutationAtStart = updateMutationRef.current;
       let next: UpdateState | null = null;
       try {
-        const response = await callApi<{ state: UpdateState }>('get_update_state');
+        const response = await callApi('get_update_state');
         next = response.state ?? null;
       } catch {
         next = null;
@@ -251,12 +250,12 @@ export default function App() {
           : action === 'exit'
             ? 'install_update_on_exit'
             : 'dismiss_update';
-      const response = await callApi<{ state?: UpdateState; message?: string }>(method);
+      const response = await callApi(method);
       if (response.state) applyUpdateState(response.state);
       if (action === 'install') {
         setNotice('正在重启并安装更新…');
       } else if (action === 'exit') {
-        setNotice(response.message || '已登记退出时安装，关闭窗口后自动更新');
+        setNotice(('message' in response ? response.message : '') || '已登记退出时安装，关闭窗口后自动更新');
       }
     } catch (err) {
       setUpdatePromptError(errorMessage(err));
@@ -318,7 +317,7 @@ export default function App() {
     setNotice('');
     const nextOverrides = origin === 'home' ? {} : customOverrides;
     try {
-      const res = await callApi<{ plan: PlanResult; preset_name: string }>(
+      const res = await callApi(
         'get_plan',
         docKey,
         presetId,
@@ -350,7 +349,7 @@ export default function App() {
     setError('');
     setNotice('');
     try {
-      const res = await callApi<{ plan: PlanResult; preset_name: string }>(
+      const res = await callApi(
         'get_plan',
         docKey,
         presetId,
@@ -377,7 +376,7 @@ export default function App() {
     setError('');
     setNotice('');
     try {
-      const res = await callApi<{ plan: PlanResult; preset_name: string }>(
+      const res = await callApi(
         'get_plan',
         docKey,
         presetId,
@@ -406,7 +405,7 @@ export default function App() {
     setError('');
     setNotice('');
     try {
-      const res = await callApi<{ result: ApplyResult }>(
+      const res = await callApi(
         'apply_format',
         docKey,
         presetId,
@@ -439,7 +438,7 @@ export default function App() {
     setError('');
     setNotice('');
     try {
-      const res = await callApi<{ report: CheckReport }>(
+      const res = await callApi(
         'run_check',
         docKey,
         presetId,
@@ -468,7 +467,7 @@ export default function App() {
     setError('');
     setNotice('');
     try {
-      const res = await callApi<{ report: CheckReport }>(
+      const res = await callApi(
         'run_check',
         docKey,
         presetId,
@@ -492,7 +491,7 @@ export default function App() {
     setError('');
     setNotice('');
     try {
-      const res = await callApi<{ report: CheckReport }>(
+      const res = await callApi(
         'run_check',
         docKey,
         presetId,
@@ -514,7 +513,7 @@ export default function App() {
     setError('');
     setNotice('');
     try {
-      const res = await callApi<{ cancelled?: boolean; path?: string }>(
+      const res = await callApi(
         'export_report_dialog',
         report,
       );
@@ -532,9 +531,9 @@ export default function App() {
     setError('');
     setNotice('');
     try {
-      const picked = await callApi<{ path?: string }>('pick_template');
+      const picked = await callApi('pick_template');
       if (!picked.path) return;
-      const res = await callApi<{ extraction: Extraction }>(
+      const res = await callApi(
         'extract_template',
         picked.path,
         presetId || null,
@@ -563,7 +562,7 @@ export default function App() {
     setBusyAction('template');
     setError('');
     try {
-      const res = await callApi<{ saved: PresetItem; presets: PresetItem[] }>(
+      const res = await callApi(
         'save_custom_preset',
         extraction,
         mapping,
@@ -627,7 +626,7 @@ export default function App() {
     if (backToReport) {
       setBusyAction('override');
       try {
-        const res = await callApi<{ report: CheckReport }>(
+        const res = await callApi(
           'run_check',
           docKey,
           presetId,
