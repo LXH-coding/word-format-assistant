@@ -99,6 +99,12 @@ python -m pytest
 python tests/seed_fixtures.py
 ```
 
+真实 WPS / Microsoft Word 的 v0.2.3 实时引用链路验收（会自动创建并清理独立临时文档与实例；若已有打开的文档或冲突进程会拒绝执行，步骤与判据见 `docs/方案.md` 第 10 节）：
+
+```powershell
+python scripts/live_office_regression.py --office both --report "$env:TEMP\live-office-regression-result.json"
+```
+
 ## 项目结构
 
 ```

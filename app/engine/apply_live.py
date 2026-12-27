@@ -8,6 +8,7 @@ from app.com.doc import ALIGN_TO_WD, citation_ranges, is_in_table, resolve_style
 from app.com.undo import UndoGroup
 from app.engine.plan import compute_plan, verify_fingerprints
 from app.engine.snapshot import save_snapshot
+from app.rules.citations import CITATION_RE
 from app.rules.spec import get_installed_fonts, resolve_fonts
 
 SCOPE_LABELS = {
@@ -23,6 +24,8 @@ _PAPER_TO_WD = {"Letter": 1, "A3": 6, "A4": 7}
 _CM_TO_PT = 72.0 / 2.54
 _REFERENCE_LABEL_RE = re.compile(r"^\s*\[\d+\][\s\u3000]*")
 _REFERENCE_LIST_STRING_RE = re.compile(r"^\s*\[\d+\]")
+_REF_FIELD_RE = re.compile(r"\bREF\b", re.IGNORECASE)
+_MERGEFORMAT_RE = re.compile(r"\\\*\s*MERGEFORMAT\b", re.IGNORECASE)
 
 
 def _line_width_enum(pt: float) -> int:
@@ -329,7 +332,31 @@ def _apply_reference_numbering(
     return False, template
 
 
+def _ensure_citation_field_mergeformat(rng: Any, warnings: list[str]) -> None:
+    try:
+        fields = rng.Fields
+        count = int(fields.Count)
+    except Exception:
+        return
+    for index in range(1, count + 1):
+        try:
+            field = fields(index)
+            code = field.Code
+            code_text = str(code.Text or "")
+            if not _REF_FIELD_RE.search(code_text):
+                continue
+            if not CITATION_RE.search(str(field.Result.Text or "")):
+                continue
+            if _MERGEFORMAT_RE.search(code_text):
+                continue
+            separator = "" if code_text.endswith((" ", "\t", "\r", "\n")) else " "
+            code.Text = f"{code_text}{separator}\\* MERGEFORMAT "
+        except Exception as exc:
+            warnings.append(f"引用域更新格式保留设置失败：{exc}")
+
+
 def _apply_citation_superscript(doc: Any, rng: Any, warnings: list[str]) -> int:
+    _ensure_citation_field_mergeformat(rng, warnings)
     ranges = citation_ranges(doc, rng)
     applied = 0
     for start, end in ranges:

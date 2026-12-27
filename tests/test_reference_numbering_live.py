@@ -206,6 +206,31 @@ class _RecordingFormat:
             self.set_attributes.append(name)
 
 
+class _FakeFieldCode:
+    def __init__(self, text: str) -> None:
+        self.Text = text
+
+
+class _FakeFieldResult:
+    def __init__(self, text: str) -> None:
+        self.Text = text
+
+
+class _FakeField:
+    def __init__(self, code: str, result: str) -> None:
+        self.Code = _FakeFieldCode(code)
+        self.Result = _FakeFieldResult(result)
+
+
+class _FakeFields:
+    def __init__(self, fields: list[_FakeField]) -> None:
+        self._fields = fields
+        self.Count = len(fields)
+
+    def __call__(self, index: int) -> _FakeField:
+        return self._fields[index - 1]
+
+
 def test_apply_para_format_sets_cm_indents() -> None:
     pf = _RecordingFormat()
     warnings: list[str] = []
@@ -337,6 +362,45 @@ def test_apply_citation_superscript_uses_find_for_field_result() -> None:
     assert warnings == []
     assert [(sub.Start, sub.End) for sub in para.Range.subranges] == [(27, 30)]
     assert para.Range.subranges[0].Font.Superscript == -1
+
+
+def test_apply_citation_superscript_adds_mergeformat_for_ref_field_result() -> None:
+    rng = _FakeRange("见[1]。", start=0)
+    field = _FakeField(" REF _RefLiveFirst \\r \\h ", "[1]")
+    rng.Fields = _FakeFields([field])
+    warnings: list[str] = []
+
+    count = apply_live._apply_citation_superscript(None, rng, warnings)
+
+    assert count == 1
+    assert warnings == []
+    assert field.Code.Text == " REF _RefLiveFirst \\r \\h \\* MERGEFORMAT "
+
+
+@pytest.mark.parametrize("switch", ["\\* MERGEFORMAT", "\\*mergeformat"])
+def test_apply_citation_superscript_does_not_duplicate_mergeformat(switch: str) -> None:
+    rng = _FakeRange("见[1]。", start=0)
+    original = f" REF _RefLiveFirst \\r \\h {switch} "
+    field = _FakeField(original, "[1]")
+    rng.Fields = _FakeFields([field])
+    warnings: list[str] = []
+
+    apply_live._apply_citation_superscript(None, rng, warnings)
+
+    assert warnings == []
+    assert field.Code.Text == original
+
+
+def test_apply_citation_superscript_ignores_non_citation_ref_field() -> None:
+    rng = _FakeRange("见[1]。", start=0)
+    field = _FakeField(" REF _RefOther \\r \\h ", "第1章")
+    rng.Fields = _FakeFields([field])
+    warnings: list[str] = []
+
+    apply_live._apply_citation_superscript(None, rng, warnings)
+
+    assert warnings == []
+    assert field.Code.Text == " REF _RefOther \\r \\h "
 
 
 @pytest.mark.parametrize("continue_previous", [False, True])

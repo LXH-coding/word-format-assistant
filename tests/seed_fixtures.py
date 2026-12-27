@@ -36,6 +36,31 @@ def _add_page_field(paragraph) -> None:
     paragraph._p.append(fld)
 
 
+def _add_ref_field(paragraph, instruction: str, result: str) -> None:
+    begin_run = paragraph.add_run()
+    begin = OxmlElement("w:fldChar")
+    begin.set(qn("w:fldCharType"), "begin")
+    begin_run._r.append(begin)
+
+    code_run = paragraph.add_run()
+    instr = OxmlElement("w:instrText")
+    instr.set(qn("xml:space"), "preserve")
+    instr.text = instruction
+    code_run._r.append(instr)
+
+    separate_run = paragraph.add_run()
+    separate = OxmlElement("w:fldChar")
+    separate.set(qn("w:fldCharType"), "separate")
+    separate_run._r.append(separate)
+
+    paragraph.add_run(result)
+
+    end_run = paragraph.add_run()
+    end = OxmlElement("w:fldChar")
+    end.set(qn("w:fldCharType"), "end")
+    end_run._r.append(end)
+
+
 def _setup_page(doc: Document) -> None:
     section = doc.sections[0]
     section.page_width = Mm(210)
@@ -96,6 +121,35 @@ def build_thesis(path: Path) -> Path:
     return path
 
 
+def build_thesis_live_regression(path: Path) -> Path:
+    doc = Document()
+    _setup_page(doc)
+    _set_style_fonts(doc.styles["Normal"], "宋体", "Times New Roman", 12)
+    _set_style_fonts(doc.styles["Heading 1"], "黑体", "Times New Roman", 18, bold=True)
+
+    doc.add_paragraph("实时引用链路回归测试论文")
+    doc.add_paragraph("第1章 绪论")
+    doc.add_paragraph("已有研究[1]表明，真实 Office 中的自动编号与引用上标需要保持一致。")
+    ref_body = doc.add_paragraph("交叉引用测试：")
+    _add_ref_field(ref_body, " REF _RefLiveFirst \\r \\h ", "[1]")
+    ref_body.add_run("；相关研究[1-3]与[1，2]也需要逐段上标。")
+    doc.add_paragraph("参考文献")
+
+    first = doc.add_paragraph()
+    first.add_run("[1] ")
+    bookmark_start = OxmlElement("w:bookmarkStart")
+    bookmark_start.set(qn("w:id"), "0")
+    bookmark_start.set(qn("w:name"), "_RefLiveFirst")
+    first._p.append(bookmark_start)
+    first.add_run("张三. 实时引用链路研究[J]. 测试学报, 2025.")
+    bookmark_end = OxmlElement("w:bookmarkEnd")
+    bookmark_end.set(qn("w:id"), "0")
+    first._p.append(bookmark_end)
+    doc.add_paragraph("[2] 李四. Office 交叉引用实践[J]. 软件工程, 2024.")
+    doc.save(str(path))
+    return path
+
+
 def build_table_header(path: Path) -> Path:
     doc = Document()
     _setup_page(doc)
@@ -127,6 +181,9 @@ def make_fixtures(out_dir: str | Path | None = None) -> dict[str, Path]:
     return {
         "gongwen": build_gongwen(target_dir / "gongwen_sample.docx"),
         "thesis": build_thesis(target_dir / "thesis_sample.docx"),
+        "thesis_live_regression": build_thesis_live_regression(
+            target_dir / "thesis_live_regression_base.docx"
+        ),
         "table_header": build_table_header(target_dir / "table_header_sample.docx"),
     }
 
