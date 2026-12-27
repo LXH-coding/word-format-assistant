@@ -45,7 +45,7 @@ from app.com.connect import (
 from app.com.doc import citation_ranges, para_text
 from app.engine.apply_live import apply_to_open_doc
 from app.engine.check import check_document
-from app.engine.plan import compute_plan
+from app.com.plan import compute_plan
 from app.engine.snapshot import flat_opc_to_docx_bytes
 from app.rules.citations import citation_spans
 from app.rules.spec import load_preset

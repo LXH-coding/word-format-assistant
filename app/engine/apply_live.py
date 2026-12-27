@@ -6,7 +6,7 @@ from typing import Any
 from app.com.connect import OfficeError, attach, com_apartment, retry
 from app.com.doc import ALIGN_TO_WD, citation_ranges, is_in_table, resolve_style
 from app.com.undo import UndoGroup
-from app.engine.plan import compute_plan, verify_fingerprints
+from app.com.plan import compute_plan, verify_fingerprints
 from app.engine.snapshot import save_snapshot
 from app.rules.citations import CITATION_RE
 from app.rules.roles import is_reference_list_string, match_reference_label_prefix

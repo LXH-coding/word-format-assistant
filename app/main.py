@@ -370,7 +370,7 @@ class Api:
     ) -> dict[str, Any]:
         try:
             from app.com.connect import attach, com_apartment
-            from app.engine.plan import compute_plan
+            from app.com.plan import compute_plan
             from app.rules.spec import load_preset
 
             preset = load_preset(preset_id)

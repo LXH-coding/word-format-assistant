@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from app.engine.plan import compute_plan
+from app.com.plan import compute_plan
 
 
 def build_check_report(plan_result: dict[str, Any], doc_name: str = "", kind: str = "") -> dict[str, Any]:
