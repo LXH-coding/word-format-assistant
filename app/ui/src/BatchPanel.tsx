@@ -1,102 +1,11 @@
 import { useEffect, useState } from 'react';
 import { callApi } from './api';
-import type { PresetItem, ScopeKey } from './types';
+import type { BatchStatusResponse, PresetItem, ScopeKey } from './types';
 import { SCOPE_OPTIONS } from './types';
 import { IconX, Spinner } from './icons';
 
 type BatchMode = 'apply' | 'check';
 type BatchStatusValue = 'running' | 'done' | 'cancelled' | 'error';
-
-interface BatchCheckDetail {
-  para_index: number;
-  role: string;
-  role_label: string;
-  text_preview: string;
-  diffs: string[];
-}
-
-interface BatchCheck {
-  doc_name: string;
-  scope: string;
-  summary: {
-    para_total: number;
-    noncompliant_paras: number;
-    already_ok: number;
-    uncertain_paras: number;
-    tables_total: number;
-    noncompliant_tables: number;
-  };
-  noncompliant: BatchCheckDetail[];
-  uncertain: { para_index: number; role_label: string; text_preview: string; reason: string }[];
-  table_diffs: string[];
-  extra_changes: string[];
-  warnings: string[];
-}
-
-interface BatchFileResult {
-  file: string;
-  relative_path: string;
-  source_path: string;
-  output_path?: string | null;
-  status: 'done' | 'skipped' | 'failed' | string;
-  reason?: string;
-  error?: string;
-  modified_paras?: number;
-  modified_tables?: number;
-  warnings?: string[];
-  check?: BatchCheck;
-}
-
-interface BatchResult {
-  status: string;
-  mode: BatchMode;
-  scope: ScopeKey;
-  source_dir: string;
-  out_dir: string;
-  report_path?: string | null;
-  total: number;
-  processed: number;
-  success: number;
-  skipped: number;
-  failed: number;
-  cancelled: number;
-  summary?: {
-    total: number;
-    processed: number;
-    success: number;
-    skipped: number;
-    failed: number;
-    cancelled: number;
-    ignored?: Record<string, number>;
-  };
-  ignored?: Record<string, number>;
-  ignored_items?: { file: string; reason: string }[];
-  results: BatchFileResult[];
-  warnings: string[];
-  message: string;
-}
-
-interface BatchStatusResponse {
-  ok: boolean;
-  batch_id: string;
-  status: BatchStatusValue;
-  mode: BatchMode;
-  scope: ScopeKey;
-  preset_name: string;
-  source_dir: string;
-  out_dir: string;
-  processed: number;
-  total: number;
-  current_file: string;
-  success: number;
-  skipped: number;
-  failed: number;
-  cancelled: number;
-  cancel_requested: boolean;
-  report_path: string;
-  result: BatchResult | null;
-  error: string;
-}
 
 interface BatchPanelProps {
   open: boolean;
@@ -170,7 +79,7 @@ export default function BatchPanel({ open, onClose, presets, initialPresetId }: 
     let timer: number | undefined;
     const poll = async () => {
       try {
-        const data = await callApi<BatchStatusResponse>('get_batch_status', batchId);
+        const data = await callApi('get_batch_status', batchId);
         if (stopped) return;
         setStatus(data);
         if (data.status === 'running') {
@@ -209,7 +118,7 @@ export default function BatchPanel({ open, onClose, presets, initialPresetId }: 
     if (running) return;
     setError('');
     try {
-      const res = await callApi<{ path: string }>('pick_folder');
+      const res = await callApi('pick_folder');
       if (res.path) {
         setFolder(res.path);
         setStatus(null);
@@ -235,7 +144,7 @@ export default function BatchPanel({ open, onClose, presets, initialPresetId }: 
     setStatus(null);
     setCancelRequested(false);
     try {
-      const res = await callApi<{ batch_id: string; source_dir: string; out_dir: string }>(
+      const res = await callApi(
         'start_batch',
         folder,
         presetId,

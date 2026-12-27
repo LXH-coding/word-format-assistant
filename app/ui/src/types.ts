@@ -136,6 +136,9 @@ export interface BootstrapData {
   docs: OpenDoc[];
   settings: Record<string, unknown>;
   roles: RoleOption[];
+  scope_labels: Record<string, string>;
+  field_labels: Record<string, string>;
+  align_labels: Record<string, string>;
 }
 
 export interface SettingsOverview {
@@ -179,6 +182,99 @@ export interface UpdateState {
 }
 
 export type ScopeKey = 'all' | 'font' | 'paragraph' | 'heading' | 'header_footer' | 'table';
+
+export type DataDirKind = 'presets' | 'backups' | 'logs';
+
+export interface BatchCheckDetail {
+  para_index: number;
+  role: string;
+  role_label: string;
+  text_preview: string;
+  diffs: string[];
+}
+
+export interface BatchCheck {
+  doc_name: string;
+  scope: string;
+  summary: {
+    para_total: number;
+    noncompliant_paras: number;
+    already_ok: number;
+    uncertain_paras: number;
+    tables_total: number;
+    noncompliant_tables: number;
+  };
+  noncompliant: BatchCheckDetail[];
+  uncertain: { para_index: number; role_label: string; text_preview: string; reason: string }[];
+  table_diffs: string[];
+  extra_changes: string[];
+  warnings: string[];
+}
+
+export interface BatchFileResult {
+  file: string;
+  relative_path: string;
+  source_path: string;
+  output_path?: string | null;
+  status: 'done' | 'skipped' | 'failed' | string;
+  reason?: string;
+  error?: string;
+  modified_paras?: number;
+  modified_tables?: number;
+  warnings?: string[];
+  check?: BatchCheck;
+}
+
+export interface BatchResult {
+  status: string;
+  mode: 'apply' | 'check';
+  scope: ScopeKey;
+  source_dir: string;
+  out_dir: string;
+  report_path?: string | null;
+  total: number;
+  processed: number;
+  success: number;
+  skipped: number;
+  failed: number;
+  cancelled: number;
+  summary?: {
+    total: number;
+    processed: number;
+    success: number;
+    skipped: number;
+    failed: number;
+    cancelled: number;
+    ignored?: Record<string, number>;
+  };
+  ignored?: Record<string, number>;
+  ignored_items?: { file: string; reason: string }[];
+  results: BatchFileResult[];
+  warnings: string[];
+  message: string;
+}
+
+export interface BatchStatusResponse {
+  ok: boolean;
+  batch_id: string;
+  status: 'running' | 'done' | 'cancelled' | 'error';
+  mode: 'apply' | 'check';
+  scope: ScopeKey;
+  preset_name: string;
+  source_dir: string;
+  out_dir: string;
+  processed: number;
+  total: number;
+  current_file: string;
+  success: number;
+  skipped: number;
+  failed: number;
+  cancelled: number;
+  cancel_requested: boolean;
+  report_path: string;
+  result: BatchResult | null;
+  error: string;
+}
 
 export type BusyAction = '' | 'plan' | 'apply' | 'check' | 'template' | 'export' | 'override';
 

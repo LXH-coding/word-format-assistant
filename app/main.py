@@ -329,6 +329,7 @@ class Api:
 
     def get_bootstrap(self) -> dict[str, Any]:
         try:
+            from app.engine.plan import ALIGN_LABELS, FIELD_LABELS, SCOPE_LABELS
             from app.rules.spec import ROLE_LABELS, ROLES, list_presets
 
             settings = load_settings()
@@ -343,6 +344,9 @@ class Api:
                 "docs": docs,
                 "settings": settings,
                 "roles": [{"value": r, "label": ROLE_LABELS[r]} for r in ROLES],
+                "scope_labels": SCOPE_LABELS,
+                "field_labels": FIELD_LABELS,
+                "align_labels": ALIGN_LABELS,
             }
         except Exception as exc:
             return self._handle_error(exc, "初始化")
@@ -366,7 +370,7 @@ class Api:
     ) -> dict[str, Any]:
         try:
             from app.com.connect import attach, com_apartment
-            from app.engine.plan import compute_plan
+            from app.com.plan import compute_plan
             from app.rules.spec import load_preset
 
             preset = load_preset(preset_id)

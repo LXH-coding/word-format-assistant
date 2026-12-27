@@ -1,4 +1,5 @@
 import type { CheckReport, PlanItem, PlanResult, PresetItem, RoleOption } from './types';
+import fallbackVocab from './vocabFallback.json';
 
 export type PlanFilter = 'uncertain' | 'change' | 'all' | 'done';
 export type GroupId = 'uncertain' | 'extra' | 'heading' | 'body' | 'captions' | 'table_text' | 'other' | 'done';
@@ -87,44 +88,24 @@ const CATEGORY_DEFS: {
   { id: 'other', label: '其他段落', tone: 'slate' },
 ];
 
-const SCOPE_LABELS: Record<string, string> = {
-  all: '全部格式',
-  font: '字体',
-  paragraph: '段落',
-  heading: '标题层级',
-  header_footer: '页眉页脚',
-  table: '表格',
-};
+// 兜底词表由 tests/test_main_settings_api.py 断言与后端 plan.py 词表一致；
+// 正常路径始终由 bootstrap 下发的词表覆盖。
+let SCOPE_LABELS: Record<string, string> = { ...fallbackVocab.scope_labels };
+let FIELD_LABELS: Record<string, string> = { ...fallbackVocab.field_labels };
+let ALIGN_LABELS: Record<string, string> = { ...fallbackVocab.align_labels };
 
-const FIELD_LABELS: Record<string, string> = {
-  font_cn: '中文字体',
-  font_en: '西文字体',
-  size_pt: '字号(pt)',
-  bold: '加粗',
-  align: '对齐',
-  line_spacing: '行距',
-  first_line_chars: '首行缩进(字符)',
-  left_chars: '左缩进(字符)',
-  right_chars: '右缩进(字符)',
-  hanging_chars: '悬挂缩进(字符)',
-  left_cm: '文本之前(cm)',
-  hanging_cm: '悬挂缩进(cm)',
-  auto_number: '自动编号',
-  citation_superscript: '引用上标',
-  space_before_pt: '段前(pt)',
-  space_after_pt: '段后(pt)',
-  space_before_lines: '段前(行)',
-  space_after_lines: '段后(行)',
-  page_break_before: '段前分页',
-  outline_level: '大纲级别',
-};
+export interface VocabLabels {
+  scope_labels?: Record<string, string>;
+  field_labels?: Record<string, string>;
+  align_labels?: Record<string, string>;
+}
 
-const ALIGN_LABELS: Record<string, string> = {
-  left: '左对齐',
-  center: '居中',
-  right: '右对齐',
-  justify: '两端对齐',
-};
+/** 词表由 Python 侧经 get_bootstrap 下发；缺失字段回退到兜底词表，前端只保留分组与展示顺序。 */
+export function configureVocab(labels: VocabLabels): void {
+  SCOPE_LABELS = { ...fallbackVocab.scope_labels, ...(labels.scope_labels ?? {}) };
+  FIELD_LABELS = { ...fallbackVocab.field_labels, ...(labels.field_labels ?? {}) };
+  ALIGN_LABELS = { ...fallbackVocab.align_labels, ...(labels.align_labels ?? {}) };
+}
 
 const COMMON_ROLE_ORDER = [
   'body',

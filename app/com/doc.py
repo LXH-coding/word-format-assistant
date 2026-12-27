@@ -4,8 +4,9 @@ import re
 from typing import Any
 
 from app.com.connect import retry
+from app.engine.para_state import ParagraphInfo
 from app.rules.citations import CITATION_RE
-from app.rules.roles import is_reference_title, reference_section_exit_reason
+from app.rules.roles import ReferenceSectionTracker
 
 WD_COLOR_AUTOMATIC = -16777216
 
@@ -302,20 +303,17 @@ def collect_para_infos(
         reference_spec.get("numbering"), dict
     )
     infos: list[dict[str, Any]] = []
-    in_references = False
+    reference_tracker = ReferenceSectionTracker()
     for index in range(1, total + 1):
         para = retry(lambda i=index: paragraphs(i), action="读取段落")
         text = para_text(para)
         style_name = style_name_of(para)
         current = read_para_state(para, union_spec)
-        if is_reference_title(text):
-            in_references = True
-        elif in_references and text.strip() and reference_section_exit_reason(
+        in_references, _ = reference_tracker.feed(
             text,
             style_name=style_name,
             outline_level=current.get("outline_level"),
-        ):
-            in_references = False
+        )
         if track_reference_numbering and in_references:
             current.update(read_para_state(para, {"auto_number": True}))
         info_item: dict[str, Any] = {
@@ -362,3 +360,15 @@ def collect_para_infos(
             info_item
         )
     return infos
+
+
+class ComParagraphStateReader:
+    """COM 段落状态 adapter（读数口径见 app.engine.para_state）。"""
+
+    def __init__(self, doc: Any, preset_roles: dict[str, Any], citations: dict | None = None) -> None:
+        self._doc = doc
+        self._preset_roles = preset_roles
+        self._citations = citations
+
+    def read(self) -> list[ParagraphInfo]:
+        return collect_para_infos(self._doc, self._preset_roles, citations=self._citations)

@@ -97,6 +97,35 @@ def test_import_app_main_does_not_import_webview_or_com(tmp_path: Path) -> None:
     assert payload == {"webview": False, "pythoncom": False, "win32com": False}
 
 
+def test_get_bootstrap_exposes_backend_vocab(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.main as main_module
+    from app.engine.plan import ALIGN_LABELS, FIELD_LABELS, SCOPE_LABELS
+    from app.rules.spec import ROLE_LABELS, ROLES
+
+    monkeypatch.setattr(main_module, "list_open_docs_safe", lambda: [])
+    result = Api().get_bootstrap()
+
+    assert result["ok"] is True
+    assert result["roles"] == [{"value": r, "label": ROLE_LABELS[r]} for r in ROLES]
+    assert result["scope_labels"] == SCOPE_LABELS
+    assert result["field_labels"] == FIELD_LABELS
+    assert result["align_labels"] == ALIGN_LABELS
+
+
+def test_frontend_vocab_fallback_matches_backend_vocab() -> None:
+    from app.engine.plan import ALIGN_LABELS, FIELD_LABELS, SCOPE_LABELS
+
+    fallback_path = (
+        Path(__file__).resolve().parent.parent / "app" / "ui" / "src" / "vocabFallback.json"
+    )
+    fallback = json.loads(fallback_path.read_text(encoding="utf-8"))
+    assert fallback == {
+        "scope_labels": SCOPE_LABELS,
+        "field_labels": FIELD_LABELS,
+        "align_labels": ALIGN_LABELS,
+    }
+
+
 def test_compute_sidebar_bounds_open_keeps_right_edge() -> None:
     base_1x = (600, 100, 980, 860)
     opened_1x = _compute_sidebar_bounds(*base_1x, 1.0, True, None)

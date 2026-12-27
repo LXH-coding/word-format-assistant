@@ -112,8 +112,10 @@ def test_write_version_info_round_trip(tmp_path: Path) -> None:
 
 
 def test_installer_iss_static_contract() -> None:
+    from app.version import __version__
+
     script = (ROOT / "scripts" / "installer.iss").read_text(encoding="utf-8-sig")
-    assert '#define AppVersion "0.2.5"' in script
+    assert f'#define AppVersion "{__version__}"' in script
     assert '#define AppExePath SourcePath + "..\\dist\\word-format-assistant.exe"' in script
     assert '#define OutputDir SourcePath + "..\\release"' in script
     assert "AppPublisher=LXH" in script
@@ -130,6 +132,15 @@ def test_installer_iss_static_contract() -> None:
     assert "desktop" not in script.lower()
     assert "[UninstallDelete]" not in script
     assert "ArchitecturesInstallIn64BitMode" not in script
+
+
+def test_version_single_source_of_truth() -> None:
+    from app.version import __version__
+
+    installer = (ROOT / "scripts" / "installer.iss").read_text(encoding="utf-8-sig")
+    assert f'#define AppVersion "{__version__}"' in installer
+    package_json = json.loads((ROOT / "app" / "ui" / "package.json").read_text(encoding="utf-8"))
+    assert package_json["version"] == __version__
 
 
 def test_build_pyinstaller_passes_version_info_icon_and_scripts_data(
