@@ -20,6 +20,7 @@ from app.update.helper import (
     save_pending_install,
     sha256_file,
     spawn_helper,
+    sync_uninstall_registry,
     trigger_pending_install,
 )
 
@@ -89,6 +90,87 @@ def test_apply_update_success_preserves_original_exe_name(tmp_path: Path) -> Non
     )
     assert "更新成功" in log_text
     assert "已替换为目标文件" in log_text
+
+
+def test_sync_uninstall_registry_updates_installed_version(tmp_path: Path) -> None:
+    install_dir = tmp_path / "install"
+    install_dir.mkdir()
+    (install_dir / "unins000.exe").write_bytes(b"uninstaller")
+
+    class FakeKey:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class FakeRegistry:
+        HKEY_CURRENT_USER = object()
+        KEY_READ = 1
+        KEY_SET_VALUE = 2
+        REG_SZ = 1
+        REG_DWORD = 4
+
+        def __init__(self):
+            self.values = {
+                "InstallLocation": str(install_dir) + "\\",
+                "DisplayVersion": "0.2.0",
+                "MajorVersion": 0,
+                "MinorVersion": 2,
+                "VersionMajor": 0,
+                "VersionMinor": 2,
+            }
+
+        def OpenKey(self, *_args):
+            return FakeKey()
+
+        def QueryValueEx(self, _key, name):
+            return self.values[name], self.REG_SZ
+
+        def SetValueEx(self, _key, name, _reserved, _kind, value):
+            self.values[name] = value
+
+    registry = FakeRegistry()
+    assert sync_uninstall_registry("0.2.3", install_dir, registry_module=registry) is True
+    assert registry.values["DisplayVersion"] == "0.2.3"
+    assert registry.values["MajorVersion"] == 0
+    assert registry.values["MinorVersion"] == 2
+
+
+def test_sync_uninstall_registry_ignores_other_install_dir(tmp_path: Path) -> None:
+    install_dir = tmp_path / "install"
+    install_dir.mkdir()
+    (install_dir / "unins000.exe").write_bytes(b"uninstaller")
+
+    class FakeKey:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class FakeRegistry:
+        HKEY_CURRENT_USER = object()
+        KEY_READ = 1
+        KEY_SET_VALUE = 2
+        REG_SZ = 1
+        REG_DWORD = 4
+
+        values = {
+            "InstallLocation": str(tmp_path / "another-install"),
+            "DisplayVersion": "0.2.0",
+        }
+
+        def OpenKey(self, *_args):
+            return FakeKey()
+
+        def QueryValueEx(self, _key, name):
+            return self.values[name], self.REG_SZ
+
+        def SetValueEx(self, *_args):
+            raise AssertionError("不应写入其他安装目录的注册项")
+
+    assert sync_uninstall_registry("0.2.3", install_dir, registry_module=FakeRegistry()) is False
 
 
 def test_sha256_mismatch_keeps_old_exe_and_relaunches_it(tmp_path: Path) -> None:

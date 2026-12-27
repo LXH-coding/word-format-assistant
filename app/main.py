@@ -1078,13 +1078,13 @@ def main() -> int:
         return run_apply_update(sys.argv)
 
     _setup_logging()
+    frozen = bool(getattr(sys, "frozen", False))
+    install_dir = Path(sys.executable).parent if frozen else None
     try:
         from app.update.helper import cleanup_residuals, load_pending_install
 
         pending = load_pending_install()
         keep_paths = [pending["new_exe"]] if pending else []
-        frozen = bool(getattr(sys, "frozen", False))
-        install_dir = Path(sys.executable).parent if frozen else None
         exe_name = Path(sys.executable).name if frozen else None
         cleanup_residuals(
             install_dir=install_dir,
@@ -1094,6 +1094,13 @@ def main() -> int:
         )
     except Exception as exc:
         logger.warning("启动时清理更新残留失败：%s", exc)
+    if install_dir is not None:
+        try:
+            from app.update.helper import sync_uninstall_registry
+
+            sync_uninstall_registry(__version__, install_dir)
+        except Exception as exc:
+            logger.warning("启动时同步系统卸载信息版本失败：%s", exc)
     import webview
 
     settings = load_settings()

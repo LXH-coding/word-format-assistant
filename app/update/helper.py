@@ -24,6 +24,10 @@ WAIT_TIMEOUT_SECONDS = 180.0
 
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _VERSION_RE = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)$")
+UNINSTALL_KEY_PATH = (
+    r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+    r"\{66300DB3-6EE7-4344-BEC9-A00B53CFF8AE}_is1"
+)
 _LOG_LOCK = threading.Lock()
 _SETTINGS_LOCK = threading.Lock()
 
@@ -62,6 +66,69 @@ def _normalize_version(value: str) -> str:
     if not _VERSION_RE.fullmatch(raw):
         raise UpdateInstallError(f"版本号格式无效：{value!r}")
     return raw
+
+
+def _path_key(value: str | Path) -> str:
+    try:
+        return os.path.normcase(str(Path(value).resolve())).rstrip("\\/")
+    except (OSError, ValueError):
+        return os.path.normcase(str(value).strip()).rstrip("\\/")
+
+
+def sync_uninstall_registry(
+    version: str,
+    install_dir: Path | str,
+    *,
+    registry_module: Any | None = None,
+) -> bool:
+    """把自动更新后的实际版本同步到 Inno Setup 的卸载注册项。"""
+    normalized_version = _normalize_version(version)
+    install_root = Path(install_dir)
+    if not (install_root / "unins000.exe").is_file():
+        return False
+    if registry_module is None:
+        import winreg as registry_module
+
+    try:
+        with registry_module.OpenKey(
+            registry_module.HKEY_CURRENT_USER,
+            UNINSTALL_KEY_PATH,
+            0,
+            registry_module.KEY_READ | registry_module.KEY_SET_VALUE,
+        ) as key:
+            try:
+                install_location, _ = registry_module.QueryValueEx(key, "InstallLocation")
+            except FileNotFoundError:
+                return False
+            if _path_key(install_location) != _path_key(install_root):
+                return False
+            try:
+                current_version, _ = registry_module.QueryValueEx(key, "DisplayVersion")
+            except FileNotFoundError:
+                current_version = ""
+            if str(current_version) != normalized_version:
+                registry_module.SetValueEx(
+                    key,
+                    "DisplayVersion",
+                    0,
+                    registry_module.REG_SZ,
+                    normalized_version,
+                )
+            major, minor = (int(part) for part in normalized_version.split(".")[:2])
+            for name, value in (
+                ("MajorVersion", major),
+                ("MinorVersion", minor),
+                ("VersionMajor", major),
+                ("VersionMinor", minor),
+            ):
+                registry_module.SetValueEx(key, name, 0, registry_module.REG_DWORD, value)
+        log_update(f"已同步系统卸载信息版本为 v{normalized_version}")
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        log_update(f"同步系统卸载信息版本失败：{exc}")
+        return False
 
 
 def _validate_exe_name(exe_name: str) -> str:
