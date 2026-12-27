@@ -13,6 +13,7 @@ __all__ = [
     "classify_paragraphs",
     "classify_paragraphs_detailed",
     "classify_text",
+    "ReferenceSectionTracker",
     "is_reference_list_string",
     "is_reference_title",
     "match_reference_label_prefix",
@@ -305,6 +306,44 @@ def reference_section_exit_reason(
     return None
 
 
+class ReferenceSectionTracker:
+    """参考文献区进入/退出状态机（唯一实现）。
+
+    feed() 按段落顺序消费文本、样式名与大纲级别，返回 (是否处于参考文献区, 退出原因)：
+    - 命中 is_reference_title() 时进入（或保持）区块；
+    - 已在区块内、段落非空且命中 reference_section_exit_reason() 时退出；
+    - ignore_in_table=True 时表格内段落不参与判定（批量链路跳过表格段落的口径）。
+    """
+
+    def __init__(self, *, ignore_in_table: bool = False) -> None:
+        self.ignore_in_table = ignore_in_table
+        self.in_section = False
+
+    def feed(
+        self,
+        text: str,
+        *,
+        style_name: str = "",
+        outline_level: Any = None,
+        in_table: bool = False,
+    ) -> tuple[bool, str | None]:
+        if self.ignore_in_table and in_table:
+            return self.in_section, None
+        if is_reference_title(text):
+            self.in_section = True
+            return True, None
+        if self.in_section and (text or "").strip():
+            exit_reason = reference_section_exit_reason(
+                text,
+                style_name=style_name,
+                outline_level=outline_level,
+            )
+            if exit_reason is not None:
+                self.in_section = False
+                return False, exit_reason
+        return self.in_section, None
+
+
 def _new_reference_state() -> dict[str, Any]:
     return {
         "numbered": False,
@@ -491,7 +530,7 @@ def classify_paragraphs_detailed(
 
     first_nonempty = cover_title_idx if cover_title_idx >= 0 else (nonempty_indices[0] if nonempty_indices else -1)
     last_few = set(nonempty_indices[-4:])
-    in_refs = False
+    ref_tracker = ReferenceSectionTracker()
     in_cn_abstract = False
     in_en_abstract = False
     in_toc = False
@@ -531,34 +570,31 @@ def classify_paragraphs_detailed(
                     out.append({"role": "cover_cn_info", "uncertain": True, "reason": "封面信息字段（可核对是否为英文信息或跳过）"})
                     continue
 
-        if in_refs:
+        was_in_refs = ref_tracker.in_section
+        in_refs, exit_reason = ref_tracker.feed(
+            text,
+            style_name=st_name,
+            outline_level=current.get("outline_level") if isinstance(current, dict) else None,
+        )
+        if was_in_refs:
             auto_fmt = current.get("auto_number") if isinstance(current, dict) else None
             has_auto_number = isinstance(auto_fmt, str) and bool(auto_fmt.strip())
-            if t or has_auto_number:
-                exit_reason = None
-                if t:
-                    exit_reason = reference_section_exit_reason(
-                        text,
-                        style_name=st_name,
-                        outline_level=current.get("outline_level") if isinstance(current, dict) else None,
+            if exit_reason is not None:
+                ref_info["end_index"] = i
+                ref_info["end_reason"] = exit_reason
+            elif t or has_auto_number:
+                out.append(
+                    _classify_reference_paragraph(
+                        t,
+                        it,
+                        i,
+                        ref_state,
+                        ref_info,
+                        is_first_nonempty=(i == first_nonempty),
+                        near_end=(i in last_few),
                     )
-                if exit_reason is not None:
-                    in_refs = False
-                    ref_info["end_index"] = i
-                    ref_info["end_reason"] = exit_reason
-                else:
-                    out.append(
-                        _classify_reference_paragraph(
-                            t,
-                            it,
-                            i,
-                            ref_state,
-                            ref_info,
-                            is_first_nonempty=(i == first_nonempty),
-                            near_end=(i in last_few),
-                        )
-                    )
-                    continue
+                )
+                continue
 
         # 目录区块优先处理，避免目录条目被识别成标题或正文
         if compact_t == "目录" and len(t) <= 6 and not in_table:
@@ -604,7 +640,6 @@ def classify_paragraphs_detailed(
             role, uncertain, reason = "abstract_en_body", False, "英文摘要区块正文"
 
         if role == "heading1" and is_reference_title(t):
-            in_refs = True
             ref_state = _new_reference_state()
             if not ref_info["found"]:
                 ref_info["found"] = True
@@ -613,7 +648,7 @@ def classify_paragraphs_detailed(
                 ref_info["title_variant"] = reference_title_variant(t)
         out.append({"role": role, "uncertain": bool(uncertain), "reason": reason})
 
-    if in_refs:
+    if ref_tracker.in_section:
         ref_info["end_index"] = len(items)
         ref_info["end_reason"] = "文档末尾"
     return out, ref_info

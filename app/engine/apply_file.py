@@ -17,9 +17,9 @@ from lxml import etree
 from app.engine.plan import FONT_KEYS, SCOPES, build_plan_items
 from app.rules.citations import citation_spans
 from app.rules.roles import (
+    ReferenceSectionTracker,
     is_reference_title,
     match_reference_label_prefix,
-    reference_section_exit_reason,
 )
 from app.rules.spec import (
     ROLE_LABELS,
@@ -1102,7 +1102,7 @@ def _reference_item_overrides(
         return {}
 
     overrides: dict[int, str] = {}
-    in_references = False
+    reference_tracker = ReferenceSectionTracker(ignore_in_table=True)
     for info in infos:
         if info.get("in_table"):
             continue
@@ -1110,14 +1110,13 @@ def _reference_item_overrides(
         text = raw.strip()
         current = info.get("current") or {}
         if is_reference_title(raw):
-            in_references = True
+            reference_tracker.feed(raw)
             continue
-        if in_references and text and reference_section_exit_reason(
+        in_references, _ = reference_tracker.feed(
             raw,
             style_name=str(info.get("style_name") or ""),
             outline_level=current.get("outline_level"),
-        ):
-            in_references = False
+        )
         if not in_references or not text:
             continue
         if current.get("auto_number") == level_text:
