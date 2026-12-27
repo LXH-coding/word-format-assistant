@@ -9,6 +9,7 @@ from app.com.undo import UndoGroup
 from app.engine.plan import compute_plan, verify_fingerprints
 from app.engine.snapshot import save_snapshot
 from app.rules.citations import CITATION_RE
+from app.rules.roles import is_reference_list_string, match_reference_label_prefix
 from app.rules.spec import get_installed_fonts, resolve_fonts
 
 SCOPE_LABELS = {
@@ -22,9 +23,6 @@ SCOPE_LABELS = {
 
 _PAPER_TO_WD = {"Letter": 1, "A3": 6, "A4": 7}
 _CM_TO_PT = 72.0 / 2.54
-_REFERENCE_LABEL_RE = re.compile(r"^\s*[\[［]\s*\d+\s*[\]］][\s\u3000]*")
-_REFERENCE_NUM_LABEL_RE = re.compile(r"^\s*\d+\s*(?:[.．](?!\d)|、)[\s\u3000]*")
-_REFERENCE_LIST_STRING_RE = re.compile(r"^\s*[\[［]\s*\d+\s*[\]］]")
 _REF_FIELD_RE = re.compile(r"\bREF\b", re.IGNORECASE)
 _MERGEFORMAT_RE = re.compile(r"\\\*\s*MERGEFORMAT\b", re.IGNORECASE)
 
@@ -211,12 +209,9 @@ def _strip_leading_reference_label(rng: Any, *, allow_numeric: bool = True) -> s
         text = str(rng.Text or "").rstrip("\r\x07\x0b\x0c")
     except Exception:
         return None
-    match = _REFERENCE_LABEL_RE.match(text)
-    if not match and allow_numeric:
-        match = _REFERENCE_NUM_LABEL_RE.match(text)
-    if not match:
+    prefix = match_reference_label_prefix(text, allow_numeric=allow_numeric)
+    if prefix is None:
         return None
-    prefix = match.group(0)
     try:
         start = int(rng.Start)
         try:
@@ -274,7 +269,7 @@ def _apply_reference_numbering(
 
     if not force:
         try:
-            if _REFERENCE_LIST_STRING_RE.match(str(list_format.ListString or "")):
+            if is_reference_list_string(str(list_format.ListString or "")):
                 return True, template if template is not None else list_format.ListTemplate
         except Exception:
             pass

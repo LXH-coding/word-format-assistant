@@ -16,7 +16,11 @@ from lxml import etree
 
 from app.engine.plan import FONT_KEYS, SCOPES, build_plan_items
 from app.rules.citations import citation_spans
-from app.rules.roles import is_reference_title, reference_section_exit_reason
+from app.rules.roles import (
+    is_reference_title,
+    match_reference_label_prefix,
+    reference_section_exit_reason,
+)
 from app.rules.spec import (
     ROLE_LABELS,
     installed_fonts_from_registry,
@@ -290,8 +294,6 @@ _WPS_NS_RE = re.compile(
     re.IGNORECASE,
 )
 _HF_PART_RE = re.compile(r"^word/(header|footer)(\d+)\.xml$", re.IGNORECASE)
-_REFERENCE_PREFIX_RE = re.compile(r"^\s*[\[［]\s*\d+\s*[\]］][\s\u3000]*")
-_REFERENCE_NUM_PREFIX_RE = re.compile(r"^\s*\d+\s*(?:[.．](?!\d)|、)[\s\u3000]*")
 _TEXT_RUN_CHILD_TAGS = {
     W + "t",
     W + "tab",
@@ -1440,12 +1442,10 @@ def _apply_citation_superscript(paragraph: etree._Element) -> bool:
 
 def _strip_reference_prefix(paragraph: etree._Element, *, allow_numeric: bool = True) -> bool:
     text = _paragraph_text(paragraph)
-    match = _REFERENCE_PREFIX_RE.match(text)
-    if match is None and allow_numeric:
-        match = _REFERENCE_NUM_PREFIX_RE.match(text)
-    if match is None:
+    prefix = match_reference_label_prefix(text, allow_numeric=allow_numeric)
+    if prefix is None:
         return False
-    remaining = match.end()
+    remaining = len(prefix)
     for run in _paragraph_runs(paragraph):
         if remaining <= 0:
             break

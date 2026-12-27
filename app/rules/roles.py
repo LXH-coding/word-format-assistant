@@ -13,7 +13,9 @@ __all__ = [
     "classify_paragraphs",
     "classify_paragraphs_detailed",
     "classify_text",
+    "is_reference_list_string",
     "is_reference_title",
+    "match_reference_label_prefix",
     "reference_end_hit",
     "reference_section_exit_reason",
     "reference_title_variant",
@@ -31,6 +33,8 @@ _RE_TBL_CAP = re.compile(r"^(表|Table)\s*\d+", re.IGNORECASE)
 _RE_REF_ITEM = re.compile(r"^\s*[\[［]\s*\d+\s*[\]］]")
 _RE_REF_BRACKET = re.compile(r"^\s*[\[［]\s*(\d+)\s*[\]］]")
 _RE_REF_NUM = re.compile(r"^\s*(\d+)\s*(?:[.．](?!\d)|、)\s*")
+_RE_REF_LABEL_PREFIX = re.compile(r"^\s*[\[［]\s*\d+\s*[\]］][\s\u3000]*")
+_RE_REF_NUM_PREFIX = re.compile(r"^\s*\d+\s*(?:[.．](?!\d)|、)[\s\u3000]*")
 _RE_REF_TITLE_PREFIX = re.compile(
     r"^(?:第[一二三四五六七八九十百零〇\d]+[章节篇]"
     r"|[一二三四五六七八九十百]+[、.．]"
@@ -140,6 +144,24 @@ def _looks_like_reference_entry(text: str) -> bool:
     return False
 
 
+def match_reference_label_prefix(text: str, *, allow_numeric: bool = True) -> str | None:
+    """匹配段首参考文献手工编号前缀（含标记后的空白），返回原样前缀或 None。
+
+    方括号形式 `[n]` / `［ n ］` 始终匹配；`n.` / `n、` 仅在 allow_numeric=True 时匹配，
+    且 `2020.` 这类小数点后接数字的年份不当作编号。
+    """
+    raw = text or ""
+    match = _RE_REF_LABEL_PREFIX.match(raw)
+    if match is None and allow_numeric:
+        match = _RE_REF_NUM_PREFIX.match(raw)
+    return match.group(0) if match else None
+
+
+def is_reference_list_string(text: str) -> bool:
+    """判断 Word/WPS ListString 是否已是 `[n]` 形式的参考文献编号。"""
+    return bool(_RE_REF_ITEM.match(text or ""))
+
+
 def _parse_reference_marker(text: str) -> tuple[str, int, bool] | None:
     m = _RE_REF_BRACKET.match(text)
     if m:
@@ -169,7 +191,7 @@ def classify_text(
     if re.match(r"^(分类号|学校代码|密级|UDC)\b|^学校代码\s*\d|^密级\s*$", t) and len(t) <= 45:
         return "cover_cn_info", True, "封面分类号/学校代码等元信息行"
 
-    if in_references and _RE_REF_ITEM.match(t):
+    if in_references and is_reference_list_string(t):
         return "reference_item", False, "参考文献编号"
 
     if is_reference_title(t):
