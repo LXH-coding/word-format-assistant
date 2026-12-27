@@ -16,6 +16,7 @@ from lxml import etree
 
 from app.engine.plan import FONT_KEYS, SCOPES, build_plan_items
 from app.rules.citations import citation_spans
+from app.rules.roles import is_reference_title, reference_section_exit_reason
 from app.rules.spec import (
     ROLE_LABELS,
     installed_fonts_from_registry,
@@ -289,7 +290,8 @@ _WPS_NS_RE = re.compile(
     re.IGNORECASE,
 )
 _HF_PART_RE = re.compile(r"^word/(header|footer)(\d+)\.xml$", re.IGNORECASE)
-_REFERENCE_PREFIX_RE = re.compile(r"^\s*\[\d+\][\s\u3000]*")
+_REFERENCE_PREFIX_RE = re.compile(r"^\s*[\[［]\s*\d+\s*[\]］][\s\u3000]*")
+_REFERENCE_NUM_PREFIX_RE = re.compile(r"^\s*\d+\s*(?:[.．](?!\d)|、)[\s\u3000]*")
 _TEXT_RUN_CHILD_TAGS = {
     W + "t",
     W + "tab",
@@ -1102,16 +1104,20 @@ def _reference_item_overrides(
     for info in infos:
         if info.get("in_table"):
             continue
-        text = str(info.get("text") or "").strip()
-        compact = re.sub(r"\s+", "", text).casefold()
-        if compact in ("参考文献", "references"):
+        raw = str(info.get("text") or "")
+        text = raw.strip()
+        current = info.get("current") or {}
+        if is_reference_title(raw):
             in_references = True
             continue
-        if in_references and re.match(r"^(?:标题|heading)\s*[1-3]$", str(info.get("style_name") or ""), re.IGNORECASE):
+        if in_references and text and reference_section_exit_reason(
+            raw,
+            style_name=str(info.get("style_name") or ""),
+            outline_level=current.get("outline_level"),
+        ):
             in_references = False
         if not in_references or not text:
             continue
-        current = info.get("current") or {}
         if current.get("auto_number") == level_text:
             try:
                 overrides[int(info["para_index"])] = "reference_item"
@@ -1432,8 +1438,11 @@ def _apply_citation_superscript(paragraph: etree._Element) -> bool:
     return changed
 
 
-def _strip_reference_prefix(paragraph: etree._Element) -> bool:
-    match = _REFERENCE_PREFIX_RE.match(_paragraph_text(paragraph))
+def _strip_reference_prefix(paragraph: etree._Element, *, allow_numeric: bool = True) -> bool:
+    text = _paragraph_text(paragraph)
+    match = _REFERENCE_PREFIX_RE.match(text)
+    if match is None and allow_numeric:
+        match = _REFERENCE_NUM_PREFIX_RE.match(text)
     if match is None:
         return False
     remaining = match.end()
@@ -2623,14 +2632,17 @@ def _process_apply_file(
                     continue
                 style_id = None
                 if scope == "all" and not info.get("in_table"):
-                    role_spec = role_specs.get(role) or {}
-                    style_id = resolver.find_paragraph_style_id(role, role_spec.get("style_name"))
+                    style_role = "reference_item" if role == "reference_continuation" else role
+                    role_spec = role_specs.get(style_role) or {}
+                    style_id = resolver.find_paragraph_style_id(style_role, role_spec.get("style_name"))
                 size_pt = (
                     item_target.get("size_pt")
                     or (info.get("current") or {}).get("size_pt")
                     or 12.0
                 )
                 is_auto_reference = role == "reference_item" and bool(item_target.get("auto_number"))
+                current_state = info.get("current") or {}
+                already_numbered = current_state.get("auto_number") == item_target.get("auto_number")
                 numbering_ok = _apply_paragraph_target(
                     paragraph,
                     item_target,
@@ -2638,15 +2650,19 @@ def _process_apply_file(
                     float(size_pt),
                     num_id=reference_num_id if is_auto_reference else None,
                 )
-                if is_auto_reference and numbering_ok and reference_num_id is not None:
-                    _strip_reference_prefix(paragraph)
+                if is_auto_reference and numbering_ok and reference_num_id is not None and not already_numbered:
+                    _strip_reference_prefix(paragraph, allow_numeric=not bool(current_state.get("auto_number")))
                 kw_cfg = item.get("keyword_spans")
                 if kw_cfg and scope in ("all", "font"):
                     try:
                         _apply_keyword_runs(paragraph, kw_cfg["spans"], int(kw_cfg.get("label_chars") or 0))
                     except Exception:
                         pass
-                if item_target.get("citation_superscript") and scope in ("all", "font"):
+                if (
+                    item_target.get("citation_superscript")
+                    and scope in ("all", "font")
+                    and role != "reference_continuation"
+                ):
                     _apply_citation_superscript(paragraph)
                 document_dirty = True
                 if item.get("action") == "apply":

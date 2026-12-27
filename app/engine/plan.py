@@ -261,7 +261,7 @@ def build_plan_items(
             uncertain = False
             reason = "用户手动指定角色"
 
-        role_spec = preset_roles.get(role)
+        role_spec = preset_roles.get("reference_item" if role == "reference_continuation" else role)
         if not isinstance(role_spec, dict):
             role_spec = {}
         target = target_for_scope(role, role_spec, scope, in_table=in_table)
@@ -276,6 +276,7 @@ def build_plan_items(
             and citations.get("superscript")
             and scope in ("all", "font")
             and role in citation_roles
+            and role != "reference_continuation"
             and CITATION_RE.search(raw_text)
         ):
             target["citation_superscript"] = True

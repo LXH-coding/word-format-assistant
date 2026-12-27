@@ -70,6 +70,7 @@ const ROLE_CATEGORY: Record<string, GroupId> = {
   caption_table: 'captions',
   source_note: 'captions',
   reference_item: 'captions',
+  reference_continuation: 'captions',
   table_text: 'table_text',
 };
 
@@ -140,6 +141,7 @@ const SPECIAL_ROLE_ORDER = [
   'caption_figure',
   'caption_table',
   'reference_item',
+  'reference_continuation',
   'keywords_cn',
   'keywords_en',
   'source_note',

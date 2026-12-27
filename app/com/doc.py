@@ -5,6 +5,7 @@ from typing import Any
 
 from app.com.connect import retry
 from app.rules.citations import CITATION_RE
+from app.rules.roles import is_reference_title, reference_section_exit_reason
 
 WD_COLOR_AUTOMATIC = -16777216
 
@@ -295,6 +296,7 @@ def collect_para_infos(
     for spec in preset_roles.values():
         if isinstance(spec, dict) and spec:
             union_spec.update(spec)
+    union_spec.setdefault("outline_level", True)
     reference_spec = preset_roles.get("reference_item")
     track_reference_numbering = isinstance(reference_spec, dict) and isinstance(
         reference_spec.get("numbering"), dict
@@ -305,17 +307,16 @@ def collect_para_infos(
         para = retry(lambda i=index: paragraphs(i), action="读取段落")
         text = para_text(para)
         style_name = style_name_of(para)
-        compact_text = re.sub(r"\s+", "", text).casefold()
-        if compact_text in ("参考文献", "references"):
+        current = read_para_state(para, union_spec)
+        if is_reference_title(text):
             in_references = True
-        elif (
-            in_references
-            and text.strip()
-            and re.match(r"^(?:heading|标题)\s*[1-3]$", style_name.strip(), re.IGNORECASE)
+        elif in_references and text.strip() and reference_section_exit_reason(
+            text,
+            style_name=style_name,
+            outline_level=current.get("outline_level"),
         ):
             in_references = False
-        current = read_para_state(para, union_spec)
-        if track_reference_numbering and in_references and text.strip():
+        if track_reference_numbering and in_references:
             current.update(read_para_state(para, {"auto_number": True}))
         info_item: dict[str, Any] = {
             "para_index": index,

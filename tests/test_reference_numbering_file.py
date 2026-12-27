@@ -321,3 +321,157 @@ def test_citation_superscript_preserves_ref_field_and_formats_result(tmp_path: P
     assert check["summary"]["noncompliant_paras"] == 0, json.dumps(
         check["noncompliant"], ensure_ascii=False, indent=2
     )
+
+
+def test_reference_continuations_and_marker_variants_apply(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    doc = Document()
+    for text in (
+        "论文题目",
+        "正文引用[1]。",
+        "参考文献",
+        "[1] 张三. 文献一[J]. 学报, 2020.",
+        "续行内容并入第一条。",
+        "［ 2 ］ 李四. 文献二[J]. 学报, 2021.",
+        "3. 王五. 文献三[J]. 学报, 2022.",
+        "[4]",
+        "赵六. 文献四[J]. 学报, 2023.",
+        "致谢",
+        "感谢导师。",
+    ):
+        doc.add_paragraph(text)
+    doc.save(str(source / "refs.docx"))
+
+    _, output = _apply(source)
+    paragraphs = _body_paragraphs(_read_xml(output, "word/document.xml"))
+    texts = [_paragraph_text(p) for p in paragraphs]
+    assert texts[3] == "张三. 文献一[J]. 学报, 2020."
+    assert texts[4] == "续行内容并入第一条。"
+    assert texts[5] == "李四. 文献二[J]. 学报, 2021."
+    assert texts[6] == "王五. 文献三[J]. 学报, 2022."
+    assert texts[7] == ""
+    assert texts[8] == "赵六. 文献四[J]. 学报, 2023."
+    assert texts[9] == "致谢"
+    assert texts[10] == "感谢导师。"
+
+    def num_info(paragraph: etree._Element) -> tuple[str | None, str | None, str | None]:
+        ppr = paragraph.find("w:pPr", NS)
+        num_pr = ppr.find("w:numPr", NS) if ppr is not None else None
+        ind = ppr.find("w:ind", NS) if ppr is not None else None
+        num_id = None
+        if num_pr is not None:
+            num_id_el = num_pr.find("w:numId", NS)
+            num_id = num_id_el.get(W + "val") if num_id_el is not None else None
+        left = ind.get(W + "left") if ind is not None else None
+        hanging = ind.get(W + "hanging") if ind is not None else None
+        return num_id, left, hanging
+
+    item_ids = [num_info(paragraphs[idx])[0] for idx in (3, 5, 6, 7)]
+    assert all(num_id for num_id in item_ids)
+    assert len(set(item_ids)) == 1
+    for idx in (4, 8):
+        num_id, left, hanging = num_info(paragraphs[idx])
+        assert num_id is None
+        assert (left, hanging) == ("420", "420")
+    for idx in (9, 10):
+        assert num_info(paragraphs[idx])[0] is None
+
+    check_source = tmp_path / "check_source"
+    check_source.mkdir()
+    shutil.copy2(output, check_source / "refs.docx")
+    check = _check(check_source, tmp_path / "check_out")
+    assert check["summary"]["noncompliant_paras"] == 0, json.dumps(
+        check["noncompliant"], ensure_ascii=False, indent=2
+    )
+
+    second_source = tmp_path / "second_source"
+    second_source.mkdir()
+    shutil.copy2(output, second_source / "refs.docx")
+    _, second_output = _apply(second_source)
+    second_paragraphs = _body_paragraphs(_read_xml(second_output, "word/document.xml"))
+    assert [_paragraph_text(p) for p in second_paragraphs] == texts
+    assert [num_info(second_paragraphs[idx])[0] for idx in (3, 5, 6, 7)] == item_ids
+    assert [num_info(second_paragraphs[idx])[0] for idx in (4, 8)] == [None, None]
+
+
+def test_numeric_reference_markers_strip_once_and_keep_year_content(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    doc = Document()
+    for text in (
+        "论文题目",
+        "正文引用[1]。",
+        "参考文献",
+        "1. 张三. 文献一[J]. 学报, 2020.",
+        "2. 李四. 文献二[J]. 学报, 2021.",
+        "3. 2020. 统计年鉴[M]. 北京: 统计出版社.",
+    ):
+        doc.add_paragraph(text)
+    doc.save(str(source / "numeric.docx"))
+
+    _, output = _apply(source)
+    paragraphs = _body_paragraphs(_read_xml(output, "word/document.xml"))
+    texts = [_paragraph_text(p) for p in paragraphs]
+    assert texts[3] == "张三. 文献一[J]. 学报, 2020."
+    assert texts[4] == "李四. 文献二[J]. 学报, 2021."
+    assert texts[5] == "2020. 统计年鉴[M]. 北京: 统计出版社."
+
+    second_source = tmp_path / "second_source"
+    second_source.mkdir()
+    shutil.copy2(output, second_source / "numeric.docx")
+    _, second_output = _apply(second_source)
+    second_paragraphs = _body_paragraphs(_read_xml(second_output, "word/document.xml"))
+    assert [_paragraph_text(p) for p in second_paragraphs] == texts
+    for paragraph in second_paragraphs[3:6]:
+        ppr = paragraph.find("w:pPr", NS)
+        assert ppr is not None and ppr.find("w:numPr", NS) is not None
+
+
+def test_title_variant_and_exit_word_stop_reference_numbering(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    doc = Document()
+    for text in (
+        "论文题目",
+        "正文引用[1]。",
+        "第六章 参考文献",
+        "［1］ 张三. 文献一[J]. 学报, 2020.",
+        "10.1000/xyz. DOI 开头的续行",
+        "第2章 研究设计[M]. 北京: 科学出版社, 2020.",
+        "[2] 李四. 文献二[J]. 学报, 2021.",
+        "Appendix A",
+        "附录内容不是文献。",
+    ):
+        doc.add_paragraph(text)
+    doc.save(str(source / "variant.docx"))
+
+    _, output = _apply(source)
+    paragraphs = _body_paragraphs(_read_xml(output, "word/document.xml"))
+    texts = [_paragraph_text(p) for p in paragraphs]
+
+    def has_num(paragraph: etree._Element) -> bool:
+        ppr = paragraph.find("w:pPr", NS)
+        return bool(ppr is not None and ppr.find("w:numPr", NS) is not None)
+
+    assert texts[2] == "第六章 参考文献"
+    assert texts[3] == "张三. 文献一[J]. 学报, 2020."
+    assert texts[4] == "10.1000/xyz. DOI 开头的续行"
+    assert texts[5] == "第2章 研究设计[M]. 北京: 科学出版社, 2020."
+    assert texts[6] == "李四. 文献二[J]. 学报, 2021."
+    assert [has_num(paragraphs[idx]) for idx in (3, 4, 5, 6, 7, 8)] == [
+        True,
+        False,
+        False,
+        True,
+        False,
+        False,
+    ]
+
+    check_source = tmp_path / "check_source"
+    check_source.mkdir()
+    shutil.copy2(output, check_source / "variant.docx")
+    check = _check(check_source, tmp_path / "check_out")
+    assert check["summary"]["noncompliant_paras"] == 0, json.dumps(
+        check["noncompliant"], ensure_ascii=False, indent=2
+    )

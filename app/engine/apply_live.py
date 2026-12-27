@@ -22,8 +22,9 @@ SCOPE_LABELS = {
 
 _PAPER_TO_WD = {"Letter": 1, "A3": 6, "A4": 7}
 _CM_TO_PT = 72.0 / 2.54
-_REFERENCE_LABEL_RE = re.compile(r"^\s*\[\d+\][\s\u3000]*")
-_REFERENCE_LIST_STRING_RE = re.compile(r"^\s*\[\d+\]")
+_REFERENCE_LABEL_RE = re.compile(r"^\s*[\[［]\s*\d+\s*[\]］][\s\u3000]*")
+_REFERENCE_NUM_LABEL_RE = re.compile(r"^\s*\d+\s*(?:[.．](?!\d)|、)[\s\u3000]*")
+_REFERENCE_LIST_STRING_RE = re.compile(r"^\s*[\[［]\s*\d+\s*[\]］]")
 _REF_FIELD_RE = re.compile(r"\bREF\b", re.IGNORECASE)
 _MERGEFORMAT_RE = re.compile(r"\\\*\s*MERGEFORMAT\b", re.IGNORECASE)
 
@@ -205,12 +206,14 @@ def _apply_para_format(pf: Any, target: dict[str, Any], size_pt: float, warnings
             pass
 
 
-def _strip_leading_reference_label(rng: Any) -> str | None:
+def _strip_leading_reference_label(rng: Any, *, allow_numeric: bool = True) -> str | None:
     try:
         text = str(rng.Text or "").rstrip("\r\x07\x0b\x0c")
     except Exception:
         return None
     match = _REFERENCE_LABEL_RE.match(text)
+    if not match and allow_numeric:
+        match = _REFERENCE_NUM_LABEL_RE.match(text)
     if not match:
         return None
     prefix = match.group(0)
@@ -666,9 +669,15 @@ def apply_to_open_doc(
                                     lambda i=block_idx: paragraphs(i),
                                     action="读取参考文献段落",
                                 )
-                                stripped.append(
-                                    (block_para, _strip_leading_reference_label(block_para.Range))
-                                )
+                                current_auto = (item.get("current") or {}).get("auto_number")
+                                target_auto = (item.get("target") or {}).get("auto_number")
+                                prefix = None
+                                if current_auto != target_auto:
+                                    prefix = _strip_leading_reference_label(
+                                        block_para.Range,
+                                        allow_numeric=not bool(current_auto),
+                                    )
+                                stripped.append((block_para, prefix))
                                 block_paras.append(block_para)
                             block_target = block[0].get("target") or {}
                             block_range = doc.Range(
@@ -723,10 +732,11 @@ def apply_to_open_doc(
                             )
 
                             if scope == "all" and not in_table:
-                                style_name = (role_specs.get(role) or {}).get("style_name")
-                                cache_key = (str(role), style_name)
+                                style_role = "reference_item" if role == "reference_continuation" else role
+                                style_name = (role_specs.get(style_role) or {}).get("style_name")
+                                cache_key = (str(style_role), style_name)
                                 if cache_key not in style_cache:
-                                    style_cache[cache_key] = resolve_style(doc, role, style_name)
+                                    style_cache[cache_key] = resolve_style(doc, style_role, style_name)
                                 st = style_cache[cache_key]
                                 if st is not None:
                                     try:
@@ -759,7 +769,7 @@ def apply_to_open_doc(
                                 float(target.get("size_pt") or current_size or 12),
                                 warnings,
                             )
-                            if target.get("citation_superscript") and role != "reference_item":
+                            if target.get("citation_superscript") and role not in ("reference_item", "reference_continuation"):
                                 _apply_citation_superscript(doc, rng, warnings)
                             if item.get("action") == "apply":
                                 modified_paras += 1

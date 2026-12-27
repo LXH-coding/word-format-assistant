@@ -620,3 +620,132 @@ def test_apply_to_open_doc_numbers_references_and_superscripts_citations(
     assert len(body.Range.subranges) == 1
     assert body.Range.subranges[0].Font.Superscript == -1
     assert result["modified_paras"] == 3
+
+
+def test_strip_leading_reference_label_accepts_fullwidth_and_numeric_markers() -> None:
+    rng = _FakeRange("［ 12 ］ 张三. 2024.", start=50)
+
+    prefix = apply_live._strip_leading_reference_label(rng)
+
+    assert prefix == "［ 12 ］ "
+    assert rng.Text == "张三. 2024.\r"
+
+    numeric = _FakeRange("2. 李四. 2023.", start=50)
+    assert apply_live._strip_leading_reference_label(numeric) == "2. "
+    assert numeric.Text == "李四. 2023.\r"
+
+    guarded = _FakeRange("2020. 统计年鉴[M].", start=50)
+    assert apply_live._strip_leading_reference_label(guarded, allow_numeric=False) is None
+    assert guarded.Text == "2020. 统计年鉴[M].\r"
+
+
+def test_reference_blocks_split_on_continuation_paragraph() -> None:
+    auto = {"left_cm": 0.74, "hanging_cm": 0.74, "auto_number": "[%1]"}
+    items = [
+        {"para_index": 1, "role": "reference_item", "target": dict(auto)},
+        {"para_index": 2, "role": "reference_continuation", "target": {"left_cm": 0.74, "hanging_cm": 0.74}},
+        {"para_index": 3, "role": "reference_item", "target": dict(auto)},
+    ]
+
+    blocks = apply_live._reference_blocks(items)
+
+    assert [[item["para_index"] for item in block] for block in blocks] == [[1], [3]]
+
+
+def test_apply_to_open_doc_keeps_reference_continuation_unumbered_with_item_format(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reference_one = _FakeParagraph("[1] 张三. 2024.", start=100)
+    continuation = _FakeParagraph("续行内容。", start=200)
+    reference_two = _FakeParagraph("[2] 李四. 2023.", start=300)
+    created_ranges: list[_FakeRange] = []
+
+    def make_range(start: int, end: int) -> _FakeRange:
+        rng = _FakeRange("", start=int(start))
+        rng.Start = int(start)
+        rng.End = int(end)
+        created_ranges.append(rng)
+        return rng
+
+    doc = SimpleNamespace(
+        Paragraphs=_FakeParagraphs([reference_one, continuation, reference_two]),
+        Sections=SimpleNamespace(Count=0),
+        Tables=SimpleNamespace(Count=0),
+        Range=make_range,
+    )
+    app = SimpleNamespace(ScreenUpdating=True, UndoRecord=SimpleNamespace())
+    doc.Activate = lambda: None
+
+    @contextmanager
+    def fake_apartment():
+        yield
+
+    class FakeUndoGroup:
+        def __init__(self, undo_app, label, warnings) -> None:
+            assert undo_app is app
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr(apply_live, "com_apartment", fake_apartment)
+    monkeypatch.setattr(apply_live, "attach", lambda key: (app, doc))
+    monkeypatch.setattr(apply_live, "get_installed_fonts", lambda a: set())
+    monkeypatch.setattr(apply_live, "resolve_fonts", lambda preset, fonts: (preset, []))
+    monkeypatch.setattr(apply_live, "save_snapshot", lambda *args, **kwargs: "backup.docx")
+    monkeypatch.setattr(apply_live, "verify_fingerprints", lambda d, plan: None)
+    monkeypatch.setattr(apply_live, "UndoGroup", FakeUndoGroup)
+    monkeypatch.setattr(apply_live, "retry", lambda fn, **kwargs: fn())
+
+    reference_target = {"left_cm": 0.74, "hanging_cm": 0.74, "auto_number": "[%1]"}
+    continuation_target = {"left_cm": 0.74, "hanging_cm": 0.74}
+    plan = {
+        "items": [
+            {
+                "para_index": 1,
+                "role": "reference_item",
+                "target": dict(reference_target),
+                "current": {"size_pt": 12},
+                "action": "apply",
+            },
+            {
+                "para_index": 2,
+                "role": "reference_continuation",
+                "target": dict(continuation_target),
+                "current": {"size_pt": 12},
+                "action": "apply",
+            },
+            {
+                "para_index": 3,
+                "role": "reference_item",
+                "target": dict(reference_target),
+                "current": {"size_pt": 12},
+                "action": "apply",
+            },
+        ],
+        "font_warnings": [],
+    }
+
+    result = apply_live.apply_to_open_doc(
+        "doc-key",
+        {"roles": {}},
+        scope="all",
+        plan_result=plan,
+    )
+
+    assert reference_one.Range.Text == "张三. 2024.\r"
+    assert continuation.Range.Text == "续行内容。\r"
+    assert reference_two.Range.Text == "李四. 2023.\r"
+    assert len(created_ranges) == 2
+    assert created_ranges[0].Start == 100
+    assert created_ranges[1].Start == 300
+    assert [len(r.ListFormat.apply_calls) for r in created_ranges] == [1, 1]
+    assert [r.ListFormat.default_calls for r in created_ranges] == [1, 0]
+    assert getattr(created_ranges[0].ListFormat.ListTemplate.ListLevels.level, "StartAt", None) == 2
+    assert continuation.Range.ListFormat.apply_calls == []
+    for para in (reference_one, continuation, reference_two):
+        assert para.Format.LeftIndent == pytest.approx(CM_074_PT, abs=0.02)
+        assert para.Format.FirstLineIndent == pytest.approx(-CM_074_PT, abs=0.02)
+    assert result["modified_paras"] == 3

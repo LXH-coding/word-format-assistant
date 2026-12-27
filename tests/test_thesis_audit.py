@@ -510,3 +510,44 @@ def test_live_paragraph_lines_use_line_unit_attributes() -> None:
     assert p.Format.PageBreakBefore == -1
     st2 = read_para_state(p, {"space_before_lines": 1, "space_after_lines": 1})
     assert st2["space_before_lines"] == 1.0 and st2["space_after_lines"] == 1.0
+
+
+def test_thesis_audit_reference_item_reuses_classifier_and_adds_recognition_notes() -> None:
+    from app.rules.roles import classify_paragraphs_detailed
+
+    texts = _thesis_texts([]) + [
+        "[1] 张三. 文献一[J]. 学报, 2024.",
+        "续行内容不结尾",
+        "[3] 李四. 文献三[J]. 学报, 2024.",
+        "致谢",
+        "感谢导师指导。",
+    ]
+    _, info = classify_paragraphs_detailed([{"text": t, "current": {}} for t in texts])
+    assert info["item_count"] == 2
+    assert info["continuation_count"] == 1
+    assert info["jumps"]
+
+    audit, _ = _build_audit(texts, current_year=2026)
+    item11 = audit["items"][10]
+    joined = "\n".join(item11["notes"])
+    assert "共识别文献条目约 2 篇" in joined
+    assert "参考文献识别：" in joined
+    assert "条目数 2" in joined
+    assert "合并续行 1 段" in joined
+    assert "退出位置：第" in joined and "结束词「致谢」" in joined
+    assert "编号跳号，将重排" in joined
+
+
+def test_thesis_audit_reference_item_reports_title_variant_and_unnumbered_block() -> None:
+    texts = _thesis_texts([])
+    assert texts[-1] == "参考文献"
+    texts[-1] = "第六章 参考文献"
+    texts += [
+        "张三. 基于深度学习的文献研究[J]. 学报, 2024.",
+        "李四. 关于参考文献规范的进一步研究[J]. 学报, 2025.",
+    ]
+    audit, _ = _build_audit(texts, current_year=2026)
+    joined = "\n".join(audit["items"][10]["notes"])
+    assert "标题变体" in joined and "第六章 参考文献" in joined
+    assert "未编号条目按段落计数，可能多计" in joined
+    assert "条目数 2" in joined

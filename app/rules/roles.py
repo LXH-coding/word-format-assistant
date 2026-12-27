@@ -6,7 +6,18 @@ from typing import Any
 from app.rules.citations import CITATION_RE
 from app.rules.spec import ROLES, ROLE_LABELS
 
-__all__ = ["ROLES", "ROLE_LABELS", "classify_paragraphs", "classify_text"]
+__all__ = [
+    "ROLES",
+    "ROLE_LABELS",
+    "REFERENCE_END_PREFIXES",
+    "classify_paragraphs",
+    "classify_paragraphs_detailed",
+    "classify_text",
+    "is_reference_title",
+    "reference_end_hit",
+    "reference_section_exit_reason",
+    "reference_title_variant",
+]
 
 _RE_CN_H1 = re.compile(r"^[一二三四五六七八九十百]+、")
 _RE_CN_H2 = re.compile(r"^[（(][一二三四五六七八九十百]+[）)]")
@@ -17,7 +28,36 @@ _RE_DEC3 = re.compile(r"^\d+\.\d+\.\d+(?:\s|$|[^\d.])")
 _RE_DEC2 = re.compile(r"^\d+\.\d+(?:\s|$|[^\d.])")
 _RE_FIG_CAP = re.compile(r"^(图|Figure|FIG\.?)\s*\d+", re.IGNORECASE)
 _RE_TBL_CAP = re.compile(r"^(表|Table)\s*\d+", re.IGNORECASE)
-_RE_REF_ITEM = re.compile(r"^\s*\[\d+\]")
+_RE_REF_ITEM = re.compile(r"^\s*[\[［]\s*\d+\s*[\]］]")
+_RE_REF_BRACKET = re.compile(r"^\s*[\[［]\s*(\d+)\s*[\]］]")
+_RE_REF_NUM = re.compile(r"^\s*(\d+)\s*(?:[.．](?!\d)|、)\s*")
+_RE_REF_TITLE_PREFIX = re.compile(
+    r"^(?:第[一二三四五六七八九十百零〇\d]+[章节篇]"
+    r"|[一二三四五六七八九十百]+[、.．]"
+    r"|[（(][一二三四五六七八九十百\d]+[）)]"
+    r"|\d+(?:[.．]\d+)*[、.．]?"
+    r"|chapter\d+|section\d+)$",
+    re.IGNORECASE,
+)
+_RE_HEADING1_STYLE = re.compile(r"^(?:heading|标题)\s*1$", re.IGNORECASE)
+_RE_CITATION_TYPE = re.compile(r"\[(?:EB/OL|DB/OL|J/OL|M/OL|C/OL|D/OL|J|M|D|C|N|P|R|S|G|A|Z)\]", re.IGNORECASE)
+_RE_DOI = re.compile(r"(?:^|[\s(（])10\.\d{4,9}/")
+_RE_SENTENCE_END = re.compile(r"[.。．!?！？]\s*$")
+_RE_REF_AUTHOR_START = re.compile(
+    r"^(?:"
+    r"[\u4e00-\u9fff]{2,8}(?:[，,、]\s*[\u4e00-\u9fff]{2,8})*\s*[.．]"
+    r"|[A-Z][A-Za-z\u00C0-\u024F'’\-]+(?:\s*,?\s*(?:[A-Z]\.?|&|and|[A-Z][A-Za-z\u00C0-\u024F'’\-]+))*[.,]"
+    r")"
+)
+
+REFERENCE_END_PREFIXES = (
+    "致谢",
+    "附录",
+    "攻读学位期间",
+    "Acknowledgements",
+    "Acknowledgments",
+    "Appendix",
+)
 _RE_DATE = re.compile(r"^\d{4}年\s*\d{1,2}月\s*\d{1,2}日$")
 _RE_ATTACH = re.compile(r"^附件\s*[:：]?\s*\d*")
 _RE_BULLET = re.compile(r"^[•●○▪◆·]\s+")
@@ -47,6 +87,71 @@ def _clean(text: str) -> str:
     return (text or "").replace("\r", "").replace("\x07", "").strip()
 
 
+def _strip_ws(text: str) -> str:
+    return re.sub(r"\s+", "", text or "")
+
+
+def _normalize_reference_title(text: str) -> str:
+    return _strip_ws(text).rstrip(":：")
+
+
+def is_reference_title(text: str) -> bool:
+    s = _normalize_reference_title(text)
+    if not s:
+        return False
+    low = s.casefold()
+    if s == "参考文献" or low == "references":
+        return True
+    for tail in ("参考文献", "references"):
+        tail_low = tail.casefold()
+        if low.endswith(tail_low) and len(low) > len(tail_low):
+            prefix = s[: len(s) - len(tail)]
+            if _RE_REF_TITLE_PREFIX.match(prefix):
+                return True
+    return False
+
+
+def reference_title_variant(text: str) -> bool:
+    s = _normalize_reference_title(text)
+    if not s or not is_reference_title(text):
+        return False
+    return s != "参考文献" and s.casefold() != "references"
+
+
+def reference_end_hit(text: str) -> str | None:
+    s = _strip_ws(text)
+    if not s:
+        return None
+    low = s.casefold()
+    for prefix in REFERENCE_END_PREFIXES:
+        key = prefix.casefold()
+        if low == key or low.startswith(key):
+            return prefix
+    return None
+
+
+def _looks_like_reference_entry(text: str) -> bool:
+    if _RE_CITATION_TYPE.search(text) or _RE_DOI.search(text) or _RE_REF_AUTHOR_START.match(text):
+        return True
+    # 以章节/公文编号或 x.y 开头的书目条目：含著录标点/年份时不当标题处理
+    if _RE_CHAPTER.match(text) or _RE_CN_H1.match(text) or _RE_DEC2.match(text):
+        if re.search(r"[.．,，:：;；\[\]［］]|(?:19|20)\d{2}", text):
+            return True
+    return False
+
+
+def _parse_reference_marker(text: str) -> tuple[str, int, bool] | None:
+    m = _RE_REF_BRACKET.match(text)
+    if m:
+        rest = text[m.end():]
+        return "bracket", int(m.group(1)), not rest.strip(" \t\u3000.．。:：")
+    m = _RE_REF_NUM.match(text)
+    if m:
+        rest = text[m.end():]
+        return "num", int(m.group(1)), not rest.strip(" \t\u3000.．。:：")
+    return None
+
+
 def classify_text(
     text: str,
     *,
@@ -66,6 +171,9 @@ def classify_text(
 
     if in_references and _RE_REF_ITEM.match(t):
         return "reference_item", False, "参考文献编号"
+
+    if is_reference_title(t):
+        return "heading1", False, "参考文献标题（变体）" if reference_title_variant(t) else "参考文献标题"
 
     compact_t = t.replace(" ", "")
     if compact_t in _H1_STANDALONE and len(t) <= 20:
@@ -103,9 +211,6 @@ def classify_text(
         return "caption_figure", False, "图题编号"
     if _RE_TBL_CAP.match(t) and len(t) <= 90:
         return "caption_table", False, "表题编号"
-
-    if t in ("参考文献", "References", "REFERENCES") or _RE_CN_H1.match(t) and "参考文献" in t and len(t) <= 12:
-        return "heading1", False, "参考文献标题"
 
     if _RE_DATE.match(t):
         return "date", False, "成文日期格式"
@@ -147,7 +252,182 @@ def classify_text(
     return "body", False, "默认正文"
 
 
-def classify_paragraphs(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def reference_section_exit_reason(
+    text: str,
+    *,
+    style_name: str = "",
+    outline_level: Any = None,
+) -> str | None:
+    """参考文献区退出判定；不因 DOI / 第… / 一、 / x.y 开头本身退出。"""
+    t = _clean(text)
+    if not t:
+        return None
+    hit = reference_end_hit(t)
+    if hit:
+        return f"结束词「{hit}」"
+    if style_name and _RE_HEADING1_STYLE.match(style_name.strip()):
+        return f"Heading 1 样式（{style_name.strip()}）"
+    if outline_level is not None:
+        try:
+            if int(outline_level) == 1:
+                return "大纲级别 1"
+        except (TypeError, ValueError):
+            pass
+    if is_reference_title(t):
+        return None
+    if _looks_like_reference_entry(t):
+        return None
+    role, _uncertain, _reason = classify_text(t, in_references=False, style_name="")
+    if role == "heading1" and len(t) <= 30:
+        return "一级标题"
+    return None
+
+
+def _new_reference_state() -> dict[str, Any]:
+    return {
+        "numbered": False,
+        "number_seen": False,
+        "last_num": 0,
+        "entry_started": False,
+        "prev_text": "",
+        "prev_marker_only": False,
+    }
+
+
+def _classify_reference_paragraph(
+    t: str,
+    it: dict[str, Any],
+    index: int,
+    state: dict[str, Any],
+    meta: dict[str, Any],
+    *,
+    is_first_nonempty: bool,
+    near_end: bool,
+) -> dict[str, Any]:
+    current = it.get("current") or {}
+    style_name = (it.get("style_name") or "").strip()
+    align = current.get("align") or ""
+    auto_fmt = current.get("auto_number")
+    marker = _parse_reference_marker(t)
+    if marker is not None and marker[0] == "num" and not state["numbered"] and marker[1] != 1:
+        # 编号区块尚未建立时，不把「2020.」这类年份/数字开头误当条目标记
+        marker = None
+
+    if marker is not None:
+        kind, num, marker_only = marker
+        if kind == "bracket":
+            is_new = True
+        elif state["numbered"]:
+            is_new = num == state["last_num"] + 1
+        else:
+            is_new = num == 1
+        if is_new:
+            expected = state["last_num"] + 1
+            if num != expected:
+                if state["number_seen"]:
+                    meta["jumps"].append(f"第 {index + 1} 段编号 {num} 不连续（前一条为 {state['last_num']}）")
+                else:
+                    meta["jumps"].append(f"第 {index + 1} 段编号 {num} 不是从 1 开始")
+            state["numbered"] = True
+            state["number_seen"] = True
+            state["last_num"] = num
+            state["entry_started"] = True
+            state["prev_marker_only"] = marker_only
+            state["prev_text"] = t
+            meta["numbered"] = True
+            meta["item_count"] += 1
+            meta["numbered_item_count"] += 1
+            meta["entries"].append(t)
+            reason = "参考文献编号"
+            if marker_only:
+                reason += "（仅含编号，正文并入下一段）"
+            return {"role": "reference_item", "uncertain": False, "reason": reason}
+        # n. / n、 编号不连续：按续行并记为待核
+        state["prev_marker_only"] = False
+        state["prev_text"] = t
+        meta["continuation_count"] += 1
+        meta["suspect_continuations"].append(
+            f"第 {index + 1} 段编号 {num} 与前一条不连续，按续行处理（待核）"
+        )
+        if meta["entries"]:
+            meta["entries"][-1] = f"{meta['entries'][-1]} {t}".strip()
+        return {
+            "role": "reference_continuation",
+            "uncertain": True,
+            "reason": "参考文献续行（编号不连续，按续行处理）",
+        }
+
+    if isinstance(auto_fmt, str) and auto_fmt.strip():
+        state["numbered"] = True
+        state["number_seen"] = True
+        state["last_num"] += 1
+        state["entry_started"] = True
+        state["prev_marker_only"] = False
+        state["prev_text"] = t
+        meta["numbered"] = True
+        meta["item_count"] += 1
+        meta["numbered_item_count"] += 1
+        meta["entries"].append(t)
+        return {"role": "reference_item", "uncertain": False, "reason": "参考文献编号（已有自动编号）"}
+
+    if state["numbered"]:
+        if state["prev_marker_only"]:
+            meta["marker_only_merged"] += 1
+        state["prev_marker_only"] = False
+        state["prev_text"] = t
+        meta["continuation_count"] += 1
+        if meta["entries"]:
+            meta["entries"][-1] = f"{meta['entries'][-1]} {t}".strip()
+        return {"role": "reference_continuation", "uncertain": False, "reason": "参考文献续行（并入上一条）"}
+
+    guessed_role, guessed_uncertain, guessed_reason = classify_text(
+        t,
+        is_first_nonempty=is_first_nonempty,
+        in_references=False,
+        style_name=style_name,
+        align=align,
+        near_end=near_end,
+    )
+
+    if not state["entry_started"]:
+        if guessed_role in ("body", "list_item") and t and not t.endswith(".") and len(t) < 40:
+            result = ("reference_item", True, "参考文献区块内的条目")
+        elif guessed_role in ("body", "list_item") and t and len(t) >= 12:
+            result = ("reference_item", True, "参考文献区块内的文献条目（未编号，含自动编号无前缀文本）")
+        else:
+            state["prev_text"] = t
+            return {"role": guessed_role, "uncertain": bool(guessed_uncertain), "reason": guessed_reason}
+        state["entry_started"] = True
+        state["prev_marker_only"] = False
+        state["prev_text"] = t
+        meta["item_count"] += 1
+        meta["unnumbered_item_count"] += 1
+        meta["entries"].append(t)
+        return {"role": result[0], "uncertain": result[1], "reason": result[2]}
+
+    if _RE_SENTENCE_END.search(state["prev_text"]) and _RE_REF_AUTHOR_START.match(t):
+        state["prev_marker_only"] = False
+        state["prev_text"] = t
+        meta["item_count"] += 1
+        meta["unnumbered_item_count"] += 1
+        meta["entries"].append(t)
+        return {
+            "role": "reference_item",
+            "uncertain": True,
+            "reason": "无编号参考文献条目（句末标点后作者样式开头）",
+        }
+
+    state["prev_marker_only"] = False
+    state["prev_text"] = t
+    meta["continuation_count"] += 1
+    if meta["entries"]:
+        meta["entries"][-1] = f"{meta['entries'][-1]} {t}".strip()
+    return {"role": "reference_continuation", "uncertain": True, "reason": "无编号区块疑似续行（待核）"}
+
+
+def classify_paragraphs_detailed(
+    items: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     nonempty_indices = [i for i, it in enumerate(items) if _clean(it.get("text", ""))]
     # 封面预扫描：定位真正的中文论文主标题（避免分类号/学校代码成为 title）
     cover_prefix_blob = "".join(_clean(it.get("text", "")) for it in items[:25] if not it.get("in_table"))
@@ -194,12 +474,31 @@ def classify_paragraphs(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     in_en_abstract = False
     in_toc = False
     out: list[dict[str, Any]] = []
+    ref_state = _new_reference_state()
+    ref_info: dict[str, Any] = {
+        "found": False,
+        "title_index": None,
+        "title_text": "",
+        "title_variant": False,
+        "end_index": None,
+        "end_reason": "",
+        "numbered": False,
+        "item_count": 0,
+        "numbered_item_count": 0,
+        "unnumbered_item_count": 0,
+        "continuation_count": 0,
+        "marker_only_merged": 0,
+        "jumps": [],
+        "suspect_continuations": [],
+        "entries": [],
+    }
     for i, it in enumerate(items):
         text = it.get("text", "")
         t = _clean(text)
         compact_t = t.replace(" ", "")
         st_name = (it.get("style_name", "") or "").strip()
         in_table = bool(it.get("in_table"))
+        current = it.get("current") or {}
         if not in_table and i < cover_end_idx and cover_end_idx > 0:
             if i == cover_title_idx:
                 out.append({"role": "title", "uncertain": False, "reason": "封面中文主标题"})
@@ -209,8 +508,35 @@ def classify_paragraphs(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 if compact_t in ("硕士学位论文", "博士学位论文", "全日制专业学位", "专业学位") or len(t) <= 32 or re.search(r"(导师|专业|学号|作者|日期|学院|代码|分类号|密级)", t):
                     out.append({"role": "cover_cn_info", "uncertain": True, "reason": "封面信息字段（可核对是否为英文信息或跳过）"})
                     continue
-        if in_refs and (_RE_CHAPTER.match(t) or (_RE_CN_H1.match(t) and "参考文献" not in t) or _RE_DEC2.match(t) and "参考文献" not in t):
-            in_refs = False
+
+        if in_refs:
+            auto_fmt = current.get("auto_number") if isinstance(current, dict) else None
+            has_auto_number = isinstance(auto_fmt, str) and bool(auto_fmt.strip())
+            if t or has_auto_number:
+                exit_reason = None
+                if t:
+                    exit_reason = reference_section_exit_reason(
+                        text,
+                        style_name=st_name,
+                        outline_level=current.get("outline_level") if isinstance(current, dict) else None,
+                    )
+                if exit_reason is not None:
+                    in_refs = False
+                    ref_info["end_index"] = i
+                    ref_info["end_reason"] = exit_reason
+                else:
+                    out.append(
+                        _classify_reference_paragraph(
+                            t,
+                            it,
+                            i,
+                            ref_state,
+                            ref_info,
+                            is_first_nonempty=(i == first_nonempty),
+                            near_end=(i in last_few),
+                        )
+                    )
+                    continue
 
         # 目录区块优先处理，避免目录条目被识别成标题或正文
         if compact_t == "目录" and len(t) <= 6 and not in_table:
@@ -236,7 +562,7 @@ def classify_paragraphs(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             is_first_nonempty=(i == first_nonempty),
             in_references=in_refs,
             style_name=st_name,
-            align=(it.get("current") or {}).get("align") or "",
+            align=(current.get("align") or ""),
             near_end=(i in last_few),
         )
         if not in_table and role == "heading1" and compact_t == "摘要":
@@ -255,15 +581,21 @@ def classify_paragraphs(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         elif in_en_abstract and t and role not in ("heading1", "title", "keywords_en") and not it.get("in_table"):
             role, uncertain, reason = "abstract_en_body", False, "英文摘要区块正文"
 
-        if role == "heading1" and t.strip() in ("参考文献", "References", "REFERENCES"):
+        if role == "heading1" and is_reference_title(t):
             in_refs = True
-        elif in_refs and role in ("body", "list_item") and t and not t.endswith(".") and len(t) < 40:
-            uncertain = True
-            role = "reference_item"
-            reason = "参考文献区块内的条目"
-        elif in_refs and role in ("body", "list_item") and t and len(t) >= 12:
-            uncertain = True
-            role = "reference_item"
-            reason = "参考文献区块内的文献条目（含自动编号无前缀文本）"
+            ref_state = _new_reference_state()
+            if not ref_info["found"]:
+                ref_info["found"] = True
+                ref_info["title_index"] = i
+                ref_info["title_text"] = t
+                ref_info["title_variant"] = reference_title_variant(t)
         out.append({"role": role, "uncertain": bool(uncertain), "reason": reason})
-    return out
+
+    if in_refs:
+        ref_info["end_index"] = len(items)
+        ref_info["end_reason"] = "文档末尾"
+    return out, ref_info
+
+
+def classify_paragraphs(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return classify_paragraphs_detailed(items)[0]

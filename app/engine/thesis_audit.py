@@ -11,6 +11,7 @@ from lxml import etree
 from app.com.connect import retry
 from app.com.doc import para_text, style_name_of
 from app.engine.snapshot import flat_opc_to_docx_bytes
+from app.rules.roles import classify_paragraphs_detailed
 
 _LABELS = (
     (1, "封面（中文）"),
@@ -67,6 +68,39 @@ def _extract_header_texts(doc: Any) -> list[str]:
     except Exception:
         return []
     return texts
+
+
+def _reference_recognition_note(info: dict[str, Any]) -> str:
+    parts: list[str] = [
+        f"条目数 {int(info.get('item_count') or 0)}",
+        f"合并续行 {int(info.get('continuation_count') or 0)} 段",
+    ]
+    title_index = info.get("title_index")
+    if title_index is not None:
+        parts.append(f"进入位置：第 {int(title_index) + 1} 段「{str(info.get('title_text') or '')[:20]}」")
+    end_index = info.get("end_index")
+    end_reason = str(info.get("end_reason") or "")
+    if end_index is not None and end_reason:
+        if end_reason == "文档末尾":
+            parts.append("退出位置：文档末尾")
+        else:
+            parts.append(f"退出位置：第 {int(end_index) + 1} 段（{end_reason}）")
+    if info.get("title_variant"):
+        parts.append(f"标题变体：识别为「{str(info.get('title_text') or '')[:20]}」")
+    jumps = list(info.get("jumps") or [])
+    if jumps:
+        parts.append("编号跳号，将重排：" + "；".join(jumps))
+    suspect = list(info.get("suspect_continuations") or [])
+    if suspect:
+        parts.append("待核续行：" + "；".join(suspect))
+    marker_only = int(info.get("marker_only_merged") or 0)
+    if marker_only:
+        parts.append(f"仅含编号的段落已与其后段落合并 {marker_only} 处")
+    if int(info.get("unnumbered_item_count") or 0) > 0:
+        parts.append("未编号条目按段落计数，可能多计")
+    if int(info.get("item_count") or 0) == 0:
+        parts.append("无条目")
+    return "参考文献识别：" + "；".join(parts)
 
 
 def build_thesis_audit(
@@ -274,13 +308,15 @@ def build_thesis_audit(
     else:
         sec10_notes.append(f"致谢区块约 {len(th_sec)} 个非空段落；标题黑体小二加粗居中、正文宋体小四 1.25 倍行距，若致谢标题未套用「标题 1」可在清单改角色")
 
-    # 11. 参考文献
-    ref_sec = section_range(("参考文献",))
+    # 11. 参考文献：复用正式识别的条目结果，避免与格式链路口径不一致
+    _ref_roles, ref_info = classify_paragraphs_detailed(
+        [{"text": t, "current": {}} for t in texts]
+    )
+    ref_items = list(ref_info.get("entries") or [])
+    ref_found = bool(ref_info.get("found"))
     sec11_issues: list[str] = []
     sec11_notes: list[str] = []
-    # 更精确：参考文献标题后按 [n] 或较短条目行统计
-    ref_items = [t for t in ref_sec if len(t) >= 8 and not t.endswith("。") and not re.match(r"^(致谢|附录|第)", t)] if ref_sec else []
-    if not ref_sec:
+    if not ref_found:
         sec11_issues.append("未找到「参考文献」标题区块")
     else:
         n_ref = len(ref_items)
@@ -310,6 +346,7 @@ def build_thesis_audit(
                 f"未在条目中检测到 {recent2_start}-{recent2_end} 年文献，审查要求应含近两年的参考文献"
             )
         sec11_notes.append(f"共识别文献条目约 {n_ref} 篇（其中外文特征明显约 {foreign} 篇、近两年 {recent2} 篇）；硕士要求≥40篇且外文≥20篇、博士≥100篇且外文≥1/2")
+        sec11_notes.append(_reference_recognition_note(ref_info))
     sec11_notes.append(
         "文献条目已按宋体/TNR 小四、1.25倍行距、[1]自动编号、文本之前/悬挂缩进0.74cm规范，正文[n]引用自动上标；著录标点请对照标准核对"
     )
@@ -325,7 +362,7 @@ def build_thesis_audit(
         (sec8_issues, sec8_notes, True),
         (sec9_issues, sec9_notes, True),
         (sec10_issues, sec10_notes, bool(th_sec)),
-        (sec11_issues, sec11_notes, bool(ref_sec)),
+        (sec11_issues, sec11_notes, ref_found),
     ]
     items_out = []
     for (num, label), (issues, notes, found) in zip(_LABELS, raw_items):
@@ -335,7 +372,7 @@ def build_thesis_audit(
                 "label": label,
                 "status": _status_from_issues(issues, notes, found),
                 "issues": issues,
-                "notes": notes[:4],
+                "notes": notes[:6],
             }
         )
     return {
