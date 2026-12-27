@@ -19,6 +19,15 @@ W_NSMAP = {"w": W_NS}
 
 SCOPES = {"all", "font", "paragraph", "heading", "header_footer", "table"}
 
+SCOPE_LABELS = {
+    "all": "全部格式",
+    "font": "字体",
+    "paragraph": "段落",
+    "heading": "标题层级",
+    "header_footer": "页眉页脚",
+    "table": "表格",
+}
+
 FONT_KEYS = ("font_cn", "font_en", "size_pt", "bold")
 PARA_KEYS = (
     "align",

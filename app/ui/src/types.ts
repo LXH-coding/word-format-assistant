@@ -136,6 +136,9 @@ export interface BootstrapData {
   docs: OpenDoc[];
   settings: Record<string, unknown>;
   roles: RoleOption[];
+  scope_labels: Record<string, string>;
+  field_labels: Record<string, string>;
+  align_labels: Record<string, string>;
 }
 
 export interface SettingsOverview {

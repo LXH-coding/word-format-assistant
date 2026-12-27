@@ -16,6 +16,7 @@ import type {
   UpdateState,
 } from './types';
 import {
+  configureVocab,
   planConfirmCount,
   planNothingToDo,
   scopeLabel,
@@ -153,6 +154,11 @@ export default function App() {
       try {
         const data = await callApi('get_bootstrap');
         if (cancelled) return;
+        configureVocab({
+          scope_labels: data.scope_labels,
+          field_labels: data.field_labels,
+          align_labels: data.align_labels,
+        });
         setVersion(data.version || '');
         setPresets(data.presets || []);
         setRoles(data.roles || []);
