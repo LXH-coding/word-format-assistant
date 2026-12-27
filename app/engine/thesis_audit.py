@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+import io
 import re
+import zipfile
+from datetime import datetime
 from typing import Any
+
+from lxml import etree
 
 from app.com.connect import retry
 from app.com.doc import para_text, style_name_of
+from app.engine.snapshot import flat_opc_to_docx_bytes
 
 _LABELS = (
     (1, "封面（中文）"),
@@ -29,10 +35,50 @@ def _status_from_issues(issues: list[str], notes: list[str], found: bool = True)
     return "ok"
 
 
-def build_thesis_audit(doc: Any, plan_result: dict[str, Any], preset: dict[str, Any]) -> dict[str, Any] | None:
+def _extract_header_texts(doc: Any) -> list[str]:
+    # WPS 访问 COM Headers 会隐式创建页眉部件并改变 doc.Saved，只能从只读 OOXML 快照提取。
+    try:
+        xml_text = str(doc.Content.WordOpenXML or "")
+    except Exception:
+        return []
+    if not xml_text:
+        return []
+    try:
+        docx_bytes = flat_opc_to_docx_bytes(xml_text)
+    except Exception:
+        return []
+
+    texts: list[str] = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+            names = sorted(
+                name
+                for name in zf.namelist()
+                if name.startswith("word/header") and name.endswith(".xml")
+            )
+            for name in names:
+                try:
+                    root = etree.fromstring(zf.read(name))
+                except Exception:
+                    continue
+                text = "".join(root.itertext()).replace("\r", "").replace("\x07", "").strip()
+                if text:
+                    texts.append(text)
+    except Exception:
+        return []
+    return texts
+
+
+def build_thesis_audit(
+    doc: Any,
+    plan_result: dict[str, Any],
+    preset: dict[str, Any],
+    current_year: int | None = None,
+) -> dict[str, Any] | None:
     if not (preset.get("thesis_audit") or {}).get("enabled"):
         return None
     cfg = preset.get("thesis_audit") or {}
+    year = int(current_year) if current_year is not None else datetime.now().year
 
     texts: list[str] = []
     try:
@@ -160,18 +206,7 @@ def build_thesis_audit(doc: Any, plan_result: dict[str, Any], preset: dict[str, 
     # 6. 页眉页码
     sec6_issues: list[str] = []
     sec6_notes: list[str] = []
-    header_texts: list[str] = []
-    try:
-        secs = doc.Sections
-        for s in range(1, int(secs.Count) + 1):
-            try:
-                ht = str(secs(s).Headers(1).Range.Text or "").replace("\r", "").replace("\x07", "").strip()
-                if ht:
-                    header_texts.append(ht)
-            except Exception:
-                continue
-    except Exception:
-        pass
+    header_texts = _extract_header_texts(doc)
     if header_texts:
         ok_kw = [h for h in header_texts if "学位论文" in h]
         if not ok_kw:
@@ -250,18 +285,30 @@ def build_thesis_audit(doc: Any, plan_result: dict[str, Any], preset: dict[str, 
     else:
         n_ref = len(ref_items)
         foreign = sum(1 for t in ref_items if len(re.findall(r"[A-Za-z]", t)) > len(re.findall(r"[一-鿿]", t)) * 2)
-        # 近5年（以 2026 年为当前年，取 2022-2026 及近两年的 2025-2026）
-        yrs = [int(y) for t in ref_items for y in re.findall(r"(?:19|20)\d{2}", t) if 1990 <= int(y) <= 2100]
-        recent5 = sum(1 for t in ref_items if any(2022 <= int(y) <= 2026 for y in re.findall(r"(?:19|20)\d{2}", t)))
-        recent2 = sum(1 for t in ref_items if any(2025 <= int(y) <= 2026 for y in re.findall(r"(?:19|20)\d{2}", t)))
+        recent5_start, recent5_end = year - 4, year
+        recent2_start, recent2_end = year - 1, year
+        recent5 = sum(
+            1
+            for t in ref_items
+            if any(recent5_start <= int(y) <= recent5_end for y in re.findall(r"(?:19|20)\d{2}", t))
+        )
+        recent2 = sum(
+            1
+            for t in ref_items
+            if any(recent2_start <= int(y) <= recent2_end for y in re.findall(r"(?:19|20)\d{2}", t))
+        )
         if n_ref < int(cfg.get("ref_min_master", 40)):
             sec11_issues.append(f"识别参考文献约 {n_ref} 篇，少于硕士要求的 {cfg.get('ref_min_master', 40)} 篇（博士要求≥100）")
         if n_ref and foreign < int(n_ref * 0.5) and n_ref >= 80:
             sec11_notes.append(f"外文文献约 {foreign} 篇，若按博士审查需不少于总数 1/2")
         if n_ref and recent5 * 3 < n_ref:
-            sec11_notes.append(f"近5年（2022-2026）文献约 {recent5} 篇，建议不少于总数的 1/3（{recent5}/{n_ref}）")
+            sec11_notes.append(
+                f"近5年（{recent5_start}-{recent5_end}）文献约 {recent5} 篇，建议不少于总数的 1/3（{recent5}/{n_ref}）"
+            )
         if n_ref and recent2 == 0:
-            sec11_notes.append("未在条目中检测到 2025-2026 年文献，审查要求应含近两年的参考文献")
+            sec11_notes.append(
+                f"未在条目中检测到 {recent2_start}-{recent2_end} 年文献，审查要求应含近两年的参考文献"
+            )
         sec11_notes.append(f"共识别文献条目约 {n_ref} 篇（其中外文特征明显约 {foreign} 篇、近两年 {recent2} 篇）；硕士要求≥40篇且外文≥20篇、博士≥100篇且外文≥1/2")
     sec11_notes.append(
         "文献条目已按宋体/TNR 小四、1.25倍行距、[1]自动编号、文本之前/悬挂缩进0.74cm规范，正文[n]引用自动上标；著录标点请对照标准核对"

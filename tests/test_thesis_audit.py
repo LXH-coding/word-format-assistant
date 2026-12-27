@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 from docx import Document
 from docx.shared import Mm
+from lxml import etree
 import pytest
 
 from app.engine.apply_file import process_batch
@@ -155,18 +157,138 @@ class _FakeParagraphs:
         return self._items[idx - 1]
 
 
+class _FakeSection:
+    def __init__(self, doc: "_FakeDoc"):
+        self._doc = doc
+
+    @property
+    def Headers(self):
+        self._doc.headers_accessed = True
+        pytest.fail("论文审查不得访问 COM Headers")
+
+
 class _FakeSections:
-    Count = 0
+    def __init__(self, count: int, doc: "_FakeDoc"):
+        self.Count = count
+        self._doc = doc
 
     def __call__(self, idx: int):
+        if 1 <= idx <= self.Count:
+            return _FakeSection(self._doc)
         raise IndexError(idx)
 
 
+class _FailingContent:
+    @property
+    def WordOpenXML(self):
+        raise RuntimeError("无法读取 WordOpenXML")
+
+
 class _FakeDoc:
-    def __init__(self, texts: list[str]):
+    def __init__(
+        self,
+        texts: list[str],
+        *,
+        word_openxml: str | None = None,
+        section_count: int = 1,
+        content_error: bool = False,
+    ):
         self.Paragraphs = _FakeParagraphs(texts)
-        self.Sections = _FakeSections()
+        self.headers_accessed = False
+        self.Sections = _FakeSections(section_count, self)
         self.Tables = type("T", (), {"Count": 0})()
+        if content_error:
+            self.Content = _FailingContent()
+        elif word_openxml is not None:
+            self.Content = type("C", (), {"WordOpenXML": word_openxml})()
+
+
+PKG_NS = "http://schemas.microsoft.com/office/2006/xmlPackage"
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+
+def _flat_opc_with_headers(
+    header_texts: list[str] | None = None,
+    *,
+    include_document: bool = True,
+) -> str:
+    pkg = etree.Element(f"{{{PKG_NS}}}package", nsmap={"pkg": PKG_NS})
+
+    def add_xml_part(name: str, root: etree._Element) -> None:
+        part = etree.SubElement(
+            pkg,
+            f"{{{PKG_NS}}}part",
+            {f"{{{PKG_NS}}}name": name, f"{{{PKG_NS}}}contentType": "application/xml"},
+        )
+        xdata = etree.SubElement(part, f"{{{PKG_NS}}}xmlData")
+        xdata.append(root)
+
+    if include_document:
+        document = etree.Element(f"{{{W_NS}}}document", nsmap={"w": W_NS})
+        body = etree.SubElement(document, f"{{{W_NS}}}body")
+        paragraph = etree.SubElement(body, f"{{{W_NS}}}p")
+        run = etree.SubElement(paragraph, f"{{{W_NS}}}r")
+        text = etree.SubElement(run, f"{{{W_NS}}}t")
+        text.text = "正文内容"
+        add_xml_part("/word/document.xml", document)
+
+    for idx, header_text in enumerate(header_texts or [], start=1):
+        header = etree.Element(f"{{{W_NS}}}hdr", nsmap={"w": W_NS})
+        paragraph = etree.SubElement(header, f"{{{W_NS}}}p")
+        run = etree.SubElement(paragraph, f"{{{W_NS}}}r")
+        text = etree.SubElement(run, f"{{{W_NS}}}t")
+        text.text = header_text
+        add_xml_part(f"/word/header{idx}.xml", header)
+
+    return etree.tostring(pkg, encoding="utf-8", xml_declaration=True).decode("utf-8")
+
+
+def _thesis_texts(ref_years: list[int]) -> list[str]:
+    refs = [
+        f"[{idx}] Author A. Title {idx}[J]. Journal of Testing, {year}, 10(1): 1-10."
+        for idx, year in enumerate(ref_years, start=1)
+    ]
+    return [
+        "基于深度学习的财务风险预警模型构建与实证研究",
+        "Research on Financial Risk Warning Model Based on Deep Learning",
+        "摘  要",
+        "这是一段中文摘要正文。" * 45,
+        "关键词：财务风险；深度学习；预警模型",
+        "Abstract",
+        "This is an English abstract paragraph for testing.",
+        "Keywords: Risk Warning; Deep Learning; Forecasting",
+        "目  录",
+        "1.1 研究背景\t1",
+        "绪论",
+        "这是正文内容。" * 50,
+        "致谢",
+        "感谢导师指导。",
+        "参考文献",
+    ] + refs
+
+
+def _build_audit(
+    texts: list[str],
+    *,
+    word_openxml: str | None = None,
+    section_count: int = 1,
+    content_error: bool = False,
+    current_year: int | None = None,
+) -> tuple[dict, _FakeDoc]:
+    doc = _FakeDoc(
+        texts,
+        word_openxml=word_openxml,
+        section_count=section_count,
+        content_error=content_error,
+    )
+    plan_result = {
+        "items": [{"role": "body", "action": "already_ok", "text_preview": t[:40]} for t in texts],
+        "summary": {"tables_total": 0, "tables_to_change": 0},
+    }
+    audit = build_thesis_audit(doc, plan_result, load_preset("thesis_general"), current_year=current_year)
+    assert audit is not None
+    assert doc.headers_accessed is False
+    return audit, doc
 
 
 def test_thesis_audit_generates_11_items() -> None:
@@ -188,7 +310,7 @@ def test_thesis_audit_generates_11_items() -> None:
         "感谢导师指导。",
         "参考文献",
     ] + [f"[{i}] Author A. Title {i}[J]. Journal, 2024, 10(1): 1-10." for i in range(1, 43)]
-    doc = _FakeDoc(texts)
+    doc = _FakeDoc(texts, word_openxml=_flat_opc_with_headers(["XX大学硕士学位论文"]))
     plan_result = {
         "items": [
             {"role": "body", "action": "already_ok", "text_preview": t[:40]} for t in texts
@@ -201,7 +323,151 @@ def test_thesis_audit_generates_11_items() -> None:
     assert [it["label"] for it in audit["items"]][:4] == ["封面（中文）", "封面（英文）", "中文摘要", "英文摘要"]
     by_id = {it["id"]: it for it in audit["items"]}
     assert by_id[3]["status"] == "ok"
+    assert by_id[6]["status"] == "ok"
     assert by_id[11]["issues"] == []
+    assert doc.headers_accessed is False
+
+
+def test_thesis_audit_header_uses_ooxml_and_never_touches_com_headers() -> None:
+    audit, doc = _build_audit(
+        _thesis_texts([2024] * 42),
+        word_openxml=_flat_opc_with_headers(["XX大学硕士学位论文"]),
+        section_count=2,
+        current_year=2026,
+    )
+    item6 = audit["items"][5]
+    assert item6["status"] == "ok"
+    assert item6["issues"] == []
+    assert any("检测到页眉「XX大学硕士学位论文」" in note for note in item6["notes"])
+    assert doc.headers_accessed is False
+
+
+@pytest.mark.parametrize(
+    ("word_openxml", "content_error"),
+    [
+        (_flat_opc_with_headers([]), False),
+        (_flat_opc_with_headers([""]), False),
+        (_flat_opc_with_headers(["  \n "]), False),
+        (_flat_opc_with_headers(["XX大学硕士学位论文"], include_document=False), False),
+        ("not xml", False),
+        (None, False),
+        (None, True),
+    ],
+)
+def test_thesis_audit_missing_header_parts_are_treated_as_no_header(
+    word_openxml: str | None,
+    content_error: bool,
+) -> None:
+    audit, doc = _build_audit(
+        _thesis_texts([2024] * 42),
+        word_openxml=word_openxml,
+        section_count=2,
+        content_error=content_error,
+        current_year=2026,
+    )
+    item6 = audit["items"][5]
+    assert item6["status"] == "missing"
+    assert item6["issues"] == ["未检测到非空页眉文字；要求正文起页眉为校名 + 硕士（或博士）学位论文"]
+    assert doc.headers_accessed is False
+
+
+def test_thesis_audit_wrong_header_reports_attention() -> None:
+    audit, _ = _build_audit(
+        _thesis_texts([2024] * 42),
+        word_openxml=_flat_opc_with_headers(["XX大学本科毕业论文"]),
+        section_count=1,
+        current_year=2026,
+    )
+    item6 = audit["items"][5]
+    assert item6["status"] == "attention"
+    assert item6["issues"] == ["页眉未包含「学位论文」字样：XX大学本科毕业论文"]
+    assert not any("检测到页眉" in note for note in item6["notes"])
+
+
+def test_thesis_audit_multiple_section_headers_keep_any_keyword_rule() -> None:
+    audit_ok, _ = _build_audit(
+        _thesis_texts([2024] * 42),
+        word_openxml=_flat_opc_with_headers(["第二章 文献综述", "XX大学硕士学位论文"]),
+        section_count=2,
+        current_year=2026,
+    )
+    item6_ok = audit_ok["items"][5]
+    assert item6_ok["status"] == "ok"
+    assert item6_ok["issues"] == []
+    assert any("检测到页眉「XX大学硕士学位论文」" in note for note in item6_ok["notes"])
+
+    audit_bad, _ = _build_audit(
+        _thesis_texts([2024] * 42),
+        word_openxml=_flat_opc_with_headers(["第一节错误页眉", "第二节错误页眉"]),
+        section_count=2,
+        current_year=2026,
+    )
+    item6_bad = audit_bad["items"][5]
+    assert item6_bad["status"] == "attention"
+    assert item6_bad["issues"] == ["页眉未包含「学位论文」字样：第一节错误页眉"]
+
+
+def test_thesis_audit_recent_year_windows_follow_injected_current_year() -> None:
+    audit_2027, _ = _build_audit(_thesis_texts([2022] * 42), current_year=2027)
+    item11 = audit_2027["items"][10]
+    assert item11["status"] == "ok"
+    assert item11["issues"] == []
+    assert "近5年（2023-2027）文献约 0 篇，建议不少于总数的 1/3（0/42）" in item11["notes"]
+    assert "未在条目中检测到 2026-2027 年文献，审查要求应含近两年的参考文献" in item11["notes"]
+    assert any("近两年 0 篇" in note for note in item11["notes"])
+
+    refs_exact = [2023] * 13 + [2026] + [2022] * 28
+    audit_exact, _ = _build_audit(_thesis_texts(refs_exact), current_year=2027)
+    item11_exact = audit_exact["items"][10]
+    assert item11_exact["status"] == "ok"
+    assert not any(note.startswith("近5年") for note in item11_exact["notes"])
+    assert not any("未在条目中检测到" in note for note in item11_exact["notes"])
+    assert any("近两年 1 篇" in note for note in item11_exact["notes"])
+
+    refs_below = [2023] * 12 + [2026] + [2022] * 29
+    audit_below, _ = _build_audit(_thesis_texts(refs_below), current_year=2027)
+    item11_below = audit_below["items"][10]
+    assert item11_below["status"] == "ok"
+    assert "近5年（2023-2027）文献约 13 篇，建议不少于总数的 1/3（13/42）" in item11_below["notes"]
+    assert not any("未在条目中检测到" in note for note in item11_below["notes"])
+
+    refs_in_range = [2023] * 14 + [2026] * 14 + [2027] * 14
+    audit_in_range, _ = _build_audit(_thesis_texts(refs_in_range), current_year=2027)
+    item11_in_range = audit_in_range["items"][10]
+    assert item11_in_range["status"] == "ok"
+    assert not any(note.startswith("近5年") for note in item11_in_range["notes"])
+    assert not any("未在条目中检测到" in note for note in item11_in_range["notes"])
+    assert any("近两年 28 篇" in note for note in item11_in_range["notes"])
+
+
+def test_thesis_audit_recent_year_windows_update_for_2030() -> None:
+    audit_old, _ = _build_audit(_thesis_texts([2025] * 42), current_year=2030)
+    item11_old = audit_old["items"][10]
+    assert item11_old["status"] == "ok"
+    assert "近5年（2026-2030）文献约 0 篇，建议不少于总数的 1/3（0/42）" in item11_old["notes"]
+    assert "未在条目中检测到 2029-2030 年文献，审查要求应含近两年的参考文献" in item11_old["notes"]
+
+    refs = [2026] * 14 + [2029] * 14 + [2025] * 14
+    audit_new, _ = _build_audit(_thesis_texts(refs), current_year=2030)
+    item11_new = audit_new["items"][10]
+    assert item11_new["status"] == "ok"
+    assert not any(note.startswith("近5年") for note in item11_new["notes"])
+    assert not any("未在条目中检测到" in note for note in item11_new["notes"])
+    assert any("近两年 14 篇" in note for note in item11_new["notes"])
+
+
+def test_thesis_audit_defaults_to_current_year(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _FixedDatetime:
+        @classmethod
+        def now(cls):
+            return datetime(2031, 1, 1)
+
+    monkeypatch.setattr("app.engine.thesis_audit.datetime", _FixedDatetime)
+    audit, _ = _build_audit(_thesis_texts([2026] * 42), current_year=None)
+    item11 = audit["items"][10]
+    assert item11["status"] == "ok"
+    assert "近5年（2027-2031）文献约 0 篇，建议不少于总数的 1/3（0/42）" in item11["notes"]
+    assert "未在条目中检测到 2030-2031 年文献，审查要求应含近两年的参考文献" in item11["notes"]
 
 
 def test_live_paragraph_lines_use_line_unit_attributes() -> None:
