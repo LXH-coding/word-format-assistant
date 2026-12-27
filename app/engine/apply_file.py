@@ -14,6 +14,7 @@ from typing import Any, Iterable
 
 from lxml import etree
 
+from app.engine.para_state import ParagraphInfo
 from app.engine.plan import FONT_KEYS, SCOPES, build_plan_items
 from app.rules.citations import citation_spans
 from app.rules.roles import (
@@ -1070,23 +1071,46 @@ def _collect_document_blocks(
             _collect_document_blocks(child, in_table, paragraphs, tables)
 
 
+class OoxmlParagraphStateReader:
+    """OOXML 段落状态 adapter（读数口径见 app.engine.para_state）。"""
+
+    def __init__(
+        self,
+        document_root: etree._Element,
+        resolver: StyleResolver,
+        numbering: dict[int, str] | None = None,
+    ) -> None:
+        self._document_root = document_root
+        self._resolver = resolver
+        self._numbering = numbering
+
+    def read_with_blocks(
+        self,
+    ) -> tuple[list[ParagraphInfo], list[etree._Element], list[etree._Element]]:
+        body = self._document_root.find(W + "body")
+        if body is None:
+            raise FileApplyError("word/document.xml 缺少 w:body")
+        paragraph_pairs: list[tuple[etree._Element, bool]] = []
+        tables: list[etree._Element] = []
+        _collect_document_blocks(body, False, paragraph_pairs, tables)
+        infos = [
+            _read_paragraph_info(paragraph, index, in_table, self._resolver, numbering=self._numbering)
+            for index, (paragraph, in_table) in enumerate(paragraph_pairs, start=1)
+        ]
+        paragraphs = [paragraph for paragraph, _ in paragraph_pairs]
+        return infos, paragraphs, tables
+
+    def read(self) -> list[ParagraphInfo]:
+        infos, _, _ = self.read_with_blocks()
+        return infos
+
+
 def _analyze_document(
     document_root: etree._Element,
     resolver: StyleResolver,
     numbering: dict[int, str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[etree._Element], list[etree._Element]]:
-    body = document_root.find(W + "body")
-    if body is None:
-        raise FileApplyError("word/document.xml 缺少 w:body")
-    paragraph_pairs: list[tuple[etree._Element, bool]] = []
-    tables: list[etree._Element] = []
-    _collect_document_blocks(body, False, paragraph_pairs, tables)
-    infos = [
-        _read_paragraph_info(paragraph, index, in_table, resolver, numbering=numbering)
-        for index, (paragraph, in_table) in enumerate(paragraph_pairs, start=1)
-    ]
-    paragraphs = [paragraph for paragraph, _ in paragraph_pairs]
-    return infos, paragraphs, tables
+    return OoxmlParagraphStateReader(document_root, resolver, numbering).read_with_blocks()
 
 
 def _reference_item_overrides(

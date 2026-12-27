@@ -8,7 +8,7 @@ from typing import Any
 from lxml import etree
 
 from app.com.connect import OfficeError, retry
-from app.com.doc import collect_para_infos, para_text
+from app.com.doc import ComParagraphStateReader, para_text
 from app.engine.plan import build_plan_items
 from app.engine.snapshot import flat_opc_to_docx_bytes
 from app.rules.spec import get_installed_fonts, resolve_fonts
@@ -49,11 +49,11 @@ def compute_plan(
 ) -> dict[str, Any]:
     fonts = get_installed_fonts(app or doc.Application)
     resolved_preset, font_warnings = resolve_fonts(preset, fonts)
-    infos = collect_para_infos(
+    infos = ComParagraphStateReader(
         doc,
         resolved_preset.get("roles") or {},
         citations=resolved_preset.get("citations"),
-    )
+    ).read()
     result = build_plan_items(infos, resolved_preset, scope=scope, overrides=overrides)
 
     tables_total = 0

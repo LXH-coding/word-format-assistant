@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from app.com.connect import retry
+from app.engine.para_state import ParagraphInfo
 from app.rules.citations import CITATION_RE
 from app.rules.roles import ReferenceSectionTracker
 
@@ -359,3 +360,15 @@ def collect_para_infos(
             info_item
         )
     return infos
+
+
+class ComParagraphStateReader:
+    """COM 段落状态 adapter（读数口径见 app.engine.para_state）。"""
+
+    def __init__(self, doc: Any, preset_roles: dict[str, Any], citations: dict | None = None) -> None:
+        self._doc = doc
+        self._preset_roles = preset_roles
+        self._citations = citations
+
+    def read(self) -> list[ParagraphInfo]:
+        return collect_para_infos(self._doc, self._preset_roles, citations=self._citations)

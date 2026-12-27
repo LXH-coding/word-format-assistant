@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from app.engine.para_state import ParagraphInfo
 from app.rules.citations import CITATION_RE
 from app.rules.roles import classify_paragraphs
 from app.rules.spec import ROLE_LABELS
@@ -213,7 +214,7 @@ def diff_states(current: dict[str, Any], target: dict[str, Any]) -> list[str]:
 
 
 def build_plan_items(
-    infos: list[dict[str, Any]],
+    infos: list[ParagraphInfo],
     preset: dict[str, Any],
     scope: str = "all",
     overrides: dict[Any, str] | None = None,
