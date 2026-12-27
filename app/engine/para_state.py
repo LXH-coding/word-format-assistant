@@ -51,7 +51,7 @@ class ParagraphStateReader(Protocol):
 # - keyword_label_info：仅当文本以关键词标签开头且子区间读取成功时写入；
 #   size_pt 非法为 None，bold 非标准值为 None，label_chars 为标签字符数。
 #
-# OOXML adapter：app/engine/apply_file.py::OoxmlParagraphStateReader（底层 _read_paragraph_info）
+# OOXML adapter：app/engine/docx_read.py::OoxmlParagraphStateReader（底层 _read_paragraph_info）
 # - font_cn / font_en / size_pt：同段多个 run 取值不一致时为 None；否则取统一值。
 # - bold：恒为 bool（缺省 False），不会产生 None。
 # - align / line_spacing / first_line_chars / hanging_chars / left_chars / right_chars /
