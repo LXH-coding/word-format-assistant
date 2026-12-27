@@ -7,6 +7,15 @@ from app.com.connect import OfficeError, attach, com_apartment, retry
 from app.com.doc import ALIGN_TO_WD, citation_ranges, is_in_table, resolve_style
 from app.com.undo import UndoGroup
 from app.com.plan import compute_plan, verify_fingerprints
+from app.engine.apply_intent import (
+    header_footer_intent,
+    paragraph_font_size,
+    paragraph_intents,
+    reference_blocks,
+    reference_numbering_intents,
+    reference_prefix_policy,
+    table_intent,
+)
 from app.engine.snapshot import save_snapshot
 from app.rules.citations import CITATION_RE
 from app.rules.roles import is_reference_list_string, match_reference_label_prefix
@@ -369,35 +378,16 @@ def _apply_citation_superscript(doc: Any, rng: Any, warnings: list[str]) -> int:
 
 
 def _reference_blocks(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-    blocks: list[list[dict[str, Any]]] = []
-    current: list[dict[str, Any]] = []
-    previous_index: int | None = None
-    for item in items:
-        target = item.get("target") or {}
-        if item.get("role") != "reference_item" or not target.get("auto_number"):
-            continue
-        try:
-            para_index = int(item["para_index"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        if current and previous_index is not None and para_index != previous_index + 1:
-            blocks.append(current)
-            current = []
-        current.append(item)
-        previous_index = para_index
-    if current:
-        blocks.append(current)
-    return blocks
+    return reference_blocks(items)
 
 
 def _apply_page_and_header_footer(
     doc: Any,
-    preset: dict[str, Any],
+    intent: dict[str, Any],
     warnings: list[str],
-    include_page_setup: bool = False,
 ) -> int:
     touched = 0
-    page = preset.get("page") or {}
+    page = intent["page"]
     margin_map = [
         ("margin_top_mm", "TopMargin"),
         ("margin_bottom_mm", "BottomMargin"),
@@ -411,7 +401,7 @@ def _apply_page_and_header_footer(
 
     for s in range(1, sec_count + 1):
         sec = sections(s)
-        if page and include_page_setup:
+        if intent["page_setup"]:
             try:
                 ps = sec.PageSetup
                 if "paper" in page and page["paper"] in _PAPER_TO_WD:
@@ -429,8 +419,7 @@ def _apply_page_and_header_footer(
             except Exception as exc:
                 warnings.append(f"第 {s} 节页面设置失败：{exc}")
 
-        header = preset.get("header")
-        if isinstance(header, dict) and (header.get("text") or header.get("font_cn") or header.get("size_pt")):
+        if intent["header_active"]:
             try:
                 h = sec.Headers(1)
                 if s > 1:
@@ -439,27 +428,24 @@ def _apply_page_and_header_footer(
                     except Exception:
                         pass
                 rng = h.Range
-                if header.get("text"):
-                    desired = str(header["text"])
+                if intent["header_text"]:
+                    desired = intent["header_text"]
                     if str(rng.Text or "").strip() != desired:
                         rng.Text = desired
                     rng = h.Range
-                font_target = {
-                    k: header[k] for k in ("font_cn", "font_en", "size_pt", "bold") if k in header
-                }
+                font_target = intent["header_font"]
                 if font_target and str(rng.Text or "").strip():
                     _apply_font(rng, font_target, "header_footer", warnings)
-                if header.get("align") in ("left", "center", "right"):
+                if intent["header_align"] in ("left", "center", "right"):
                     try:
-                        rng.ParagraphFormat.Alignment = {"left": 0, "center": 1, "right": 2}[header["align"]]
+                        rng.ParagraphFormat.Alignment = {"left": 0, "center": 1, "right": 2}[intent["header_align"]]
                     except Exception:
                         pass
                 touched += 1
             except Exception as exc:
                 warnings.append(f"第 {s} 节页眉设置失败：{exc}")
 
-        pn = preset.get("page_number")
-        if isinstance(pn, dict) and pn:
+        if intent["page_number"] is not None:
             try:
                 footer = sec.Footers(1)
                 if s > 1:
@@ -467,7 +453,7 @@ def _apply_page_and_header_footer(
                         footer.LinkToPrevious = False
                     except Exception:
                         pass
-                pos = pn.get("position", "center")
+                pos = intent["page_number_position"]
                 align_val = {"left": 0, "center": 1, "right": 2, "outside": 2}.get(pos, 1)
                 try:
                     footer.Range.ParagraphFormat.Alignment = align_val
@@ -498,10 +484,10 @@ def _apply_page_and_header_footer(
                 for i in range(1, int(footer.Range.Fields.Count) + 1):
                     try:
                         fld_rng = footer.Range.Fields(i).Result
-                        if pn.get("font_en"):
-                            fld_rng.Font.Name = pn["font_en"]
-                        if pn.get("size_pt"):
-                            fld_rng.Font.Size = float(pn["size_pt"])
+                        if intent["page_number_font_en"]:
+                            fld_rng.Font.Name = intent["page_number_font_en"]
+                        if intent["page_number_size_pt"]:
+                            fld_rng.Font.Size = float(intent["page_number_size_pt"])
                     except Exception:
                         continue
                 touched += 1
@@ -510,8 +496,7 @@ def _apply_page_and_header_footer(
     return touched
 
 
-def _apply_tables(doc: Any, preset: dict[str, Any], warnings: list[str]) -> int:
-    spec = preset.get("table") or {}
+def _apply_tables(doc: Any, spec: dict[str, Any], warnings: list[str]) -> int:
     if not spec:
         return 0
     style_mode = spec.get("style", "none")
@@ -642,19 +627,15 @@ def apply_to_open_doc(
                 warnings.append(f"无法关闭屏幕刷新（不影响格式修改）：{exc}")
 
             try:
-                role_specs = resolved_preset.get("roles") or {}
                 style_cache: dict[tuple[str, Any], Any] = {}
                 if scope in ("all", "font", "paragraph", "heading", "table"):
                     paragraphs = doc.Paragraphs
                     reference_template: Any | None = None
                     next_reference_number = 1
-                    for block in _reference_blocks(plan_result.get("items") or []):
-                        if all(
-                            (item.get("current") or {}).get("auto_number")
-                            == (item.get("target") or {}).get("auto_number")
-                            for item in block
-                        ):
+                    for block_intent in reference_numbering_intents(plan_result, resolved_preset):
+                        if not block_intent["needs_change"]:
                             continue
+                        block = block_intent["items"]
                         stripped: list[tuple[Any, str | None]] = []
                         try:
                             block_paras = []
@@ -664,17 +645,15 @@ def apply_to_open_doc(
                                     lambda i=block_idx: paragraphs(i),
                                     action="读取参考文献段落",
                                 )
-                                current_auto = (item.get("current") or {}).get("auto_number")
-                                target_auto = (item.get("target") or {}).get("auto_number")
+                                policy = reference_prefix_policy(item)
                                 prefix = None
-                                if current_auto != target_auto:
+                                if policy is not None:
                                     prefix = _strip_leading_reference_label(
                                         block_para.Range,
-                                        allow_numeric=not bool(current_auto),
+                                        allow_numeric=policy["allow_numeric"],
                                     )
                                 stripped.append((block_para, prefix))
                                 block_paras.append(block_para)
-                            block_target = block[0].get("target") or {}
                             block_range = doc.Range(
                                 int(block_paras[0].Range.Start),
                                 int(block_paras[-1].Range.End),
@@ -687,8 +666,8 @@ def apply_to_open_doc(
                             numbering_ok, reference_template = _apply_reference_numbering(
                                 doc,
                                 block_range,
-                                str(block_target.get("auto_number") or "[%1]"),
-                                float(block_target.get("left_cm") or 0.74),
+                                block_intent["format"],
+                                float(block_intent["left_cm"] or 0.74),
                                 False,
                                 warnings,
                                 template=reference_template,
@@ -709,26 +688,18 @@ def apply_to_open_doc(
                                     _restore_reference_prefix(
                                         block_para.Range, prefix, warnings
                                     )
-                    for item in plan_result.get("items") or []:
-                        target = item.get("target") or {}
-                        role = item.get("role")
-                        if not target or role == "skip":
-                            continue
-                        idx = int(item["para_index"])
+                    for intent in paragraph_intents(plan_result, resolved_preset, scope):
+                        target = intent["target"]
+                        role = intent["role"]
+                        idx = intent["para_index"]
                         try:
                             para = retry(lambda i=idx: paragraphs(i), action="读取段落")
                             rng = para.Range
                             in_table = is_in_table(para)
-                            current = item.get("current") or {}
-                            current_size = (
-                                current.get("size_pt")
-                                if isinstance(current, dict)
-                                else getattr(current, "size_pt", None)
-                            )
 
                             if scope == "all" and not in_table:
-                                style_role = "reference_item" if role == "reference_continuation" else role
-                                style_name = (role_specs.get(style_role) or {}).get("style_name")
+                                style_role = intent["style_role"]
+                                style_name = intent["style_name"]
                                 cache_key = (str(style_role), style_name)
                                 if cache_key not in style_cache:
                                     style_cache[cache_key] = resolve_style(doc, style_role, style_name)
@@ -743,8 +714,8 @@ def apply_to_open_doc(
                                             pass
 
                             _apply_font(rng, target, scope, warnings)
-                            kw_cfg = item.get("keyword_spans")
-                            if scope in ("all", "font") and kw_cfg:
+                            kw_cfg = intent["keyword_spans"]
+                            if kw_cfg:
                                 try:
                                     label_n = int(kw_cfg.get("label_chars") or 0)
                                     label_font = kw_cfg["spans"]["label"]
@@ -761,12 +732,12 @@ def apply_to_open_doc(
                             _apply_para_format(
                                 para.Format,
                                 target,
-                                float(target.get("size_pt") or current_size or 12),
+                                paragraph_font_size(target, intent["current"]),
                                 warnings,
                             )
-                            if target.get("citation_superscript") and role not in ("reference_item", "reference_continuation"):
+                            if intent["citation_superscript"] and role not in ("reference_item", "reference_continuation"):
                                 _apply_citation_superscript(doc, rng, warnings)
-                            if item.get("action") == "apply":
+                            if intent["action"] == "apply":
                                 modified_paras += 1
                         except Exception as exc:
                             warnings.append(f"第 {idx} 段修改失败，已跳过：{exc}")
@@ -774,13 +745,14 @@ def apply_to_open_doc(
                 if scope in ("all", "header_footer"):
                     modified_hf = _apply_page_and_header_footer(
                         doc,
-                        resolved_preset,
+                        header_footer_intent(resolved_preset, scope),
                         warnings,
-                        include_page_setup=(scope == "all"),
                     )
 
                 if scope in ("all", "table"):
-                    modified_tables = _apply_tables(doc, resolved_preset, warnings)
+                    table_spec = table_intent(resolved_preset, scope)
+                    if table_spec:
+                        modified_tables = _apply_tables(doc, table_spec, warnings)
             finally:
                 try:
                     retry(lambda: setattr(app, "ScreenUpdating", True if old_screen is None else old_screen), timeout=5, action="恢复屏幕刷新")
