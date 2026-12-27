@@ -124,7 +124,7 @@ docs/方案.md            # 完整设计与实测约束（v2）
 
 数据存放位置（升级/重装不丢配置）：
 - 设置与自定义预设：`%APPDATA%\word-format-assistant\`
-- 更新节流状态：`%APPDATA%\word-format-assistant\update_state.json`（记录上次检查时间，最多每 6 小时自动检查一次）
+- 更新节流状态：`%APPDATA%\word-format-assistant\update_state.json`（记录上次检查时间；后台每 20 分钟 tick 一次，但最多每 6 小时请求一次更新源）
 - 修改前备份：`%LOCALAPPDATA%\word-format-assistant\backups\`
 - 运行日志：`%APPDATA%\word-format-assistant\logs\app.log`
 - 更新日志：`%APPDATA%\word-format-assistant\logs\update.log`
@@ -166,7 +166,7 @@ print(key.public_key().public_bytes(
 
 ### 3. 更新流程、状态与回滚
 
-- 设置栏「启动自动检查更新」开关（默认开启，持久化在 `settings.json` 的 `auto_check_update`）控制后台自动检查。开启时 GUI 启动约 5 秒后台自动检查一次；`%APPDATA%\word-format-assistant\update_state.json` 持久化 `last_checked`，6 小时内自动检查节流跳过；手动「检查更新」走 `force=True`，不受自动开关或节流限制。仅自动检查失败静默记录到 `update.log`，不弹窗；手动检查失败在设置栏「软件更新」内联展示原因。
+- 设置栏「启动自动检查更新」开关（默认开启，持久化在 `settings.json` 的 `auto_check_update`）控制后台周期检查。开启时 GUI 启动约 5 秒后首次检查，之后每 20 分钟 tick 调用一次 `check(force=False)`；`%APPDATA%\word-format-assistant\update_state.json` 持久化 `last_checked`，6 小时内自动检查节流跳过，因此不会每个 tick 都请求更新源。关闭开关会取消当前延迟/周期调度并让后台线程退出；重新开启无需重启应用，立即检查一次（仍受 6 小时节流）并恢复周期调度；重复启动或重复开启不会产生多个线程，窗口关闭时非阻塞停止调度。手动「检查更新」走 `force=True`，不受自动开关或节流限制。仅自动检查失败静默记录到 `update.log`，不弹窗；手动检查失败在设置栏「软件更新」内联展示原因。
 - 严格顺序：① 版本三元组比较（相等或更旧视为已是最新，拒绝降级）→ ② Ed25519 验签（签名消息 `"app release <version>\n" + signed.sums`，version 不带 `v`）→ ③ 资产必须同时在 `assets` 与 `signed.sums`，SHA-256/大小匹配 → ④ 下载到 `%TEMP%\wordfmt-update\<version>\<name>.part` 并边下边算 SHA-256 → ⑤ 复核通过后原子改名为可用文件；不一致立即删除 `.part` 并拒绝。
 - 公开仓库 GitHub 模式（无 Token 且默认 `api.github.com`）：直接通过 `https://github.com/<owner>/<repo>/releases/latest/download/latest.json` 拉取清单（跟随 302），再从 `releases/download/v<ver>/<asset>` 下载便携 exe，不调用 `api.github.com`，避免未认证 60 次/小时限额。配置了可选 Token 或自定义 API 地址时走原 `GET /repos/.../releases/latest` + asset API 方式；跨域 302 到对象存储时显式移除 `Authorization`/`Cookie`。
 - 状态机为 `idle` / `checking` / `up_to_date` / `downloading` / `ready` / `error`（`snapshot()` 另含 `frozen` 布尔值标识是否为打包 exe）。软件更新在左侧设置栏「软件更新」内联展示：下载中显示不定进度条、文件名与大小；`ready` 时内联展示可滚动更新说明与「立即重启安装」「退出时安装」「稍后」；源码模式禁用两个安装按钮并提示安装版可用。侧栏打开期间按 500ms（检查/下载中）或 3s（其余状态）轮询，关闭即停止。
@@ -191,7 +191,7 @@ $env:WORDAPP_UPDATE_FEED = "http://127.0.0.1:8765"
 python -m app.main
 ```
 
-也可把 `WORDAPP_UPDATE_FEED` 设为本地目录路径（替换示例路径中的 `v0.1.0` 为对应版本目录，如 `release/v0.2.3`）。篡改 Feed 中 exe、`signed.sums` 或版本号可复现 SHA-256/验签/降级拒绝路径。
+也可把 `WORDAPP_UPDATE_FEED` 设为本地目录路径（替换示例路径中的 `v0.1.0` 为对应版本目录，如 `release/v0.2.4`）。篡改 Feed 中 exe、`signed.sums` 或版本号可复现 SHA-256/验签/降级拒绝路径。
 
 ### 5. 本地打包与发布命令
 
@@ -209,14 +209,14 @@ python scripts/build_release.py --notes "更新说明" --key C:/path/to/update_e
 
 ```powershell
 # 仅打印将执行的 gh 命令，不访问远端
-python scripts/publish_release.py --version 0.2.3 --notes "更新说明" --dry-run
+python scripts/publish_release.py --version 0.2.4 --notes "更新说明" --dry-run
 
-# 正式发布：创建非草稿 Release v0.2.3 并上传 4 个资产（若目录里有 setup 安装包）
-python scripts/publish_release.py --version 0.2.3 --notes "更新说明"
+# 正式发布：创建非草稿 Release v0.2.4 并上传 4 个资产（若目录里有 setup 安装包）
+python scripts/publish_release.py --version 0.2.4 --notes "更新说明"
 ```
 
 - `publish_release.py` 使用本机 `gh` 登录态创建或更新 `v<version>` Release：目录存在 `word-format-assistant-setup-<version>.exe` 时上传 4 个资产，否则上传 3 个便携三件套；不读取内置只读 Token。支持 `--notes`、`--notes-file`、`--draft`、`--dry-run`、`--allow-mismatch`；已有 Release 上传带 `--clobber`，`create` 超时失败会自动复查远端是否已创建并转为覆盖上传，网络错误最多重试 3 次；结束后校验远端资产名完整且全为 ASCII。
-- 首次安装命令示例（静默安装到默认目录，不带 `/NOICONS` 才会创建开始菜单快捷方式）：`word-format-assistant-setup-0.2.3.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`。
+- 首次安装命令示例（静默安装到默认目录，不带 `/NOICONS` 才会创建开始菜单快捷方式）：`word-format-assistant-setup-0.2.4.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`。
 
 ### 6. 更新 API 契约（pywebview）
 

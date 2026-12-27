@@ -30,6 +30,7 @@ DEFAULT_REPO_NAME = "word-format-assistant"
 DEFAULT_API_BASE = "https://api.github.com"
 CHECK_INTERVAL_SECONDS = 6 * 60 * 60
 AUTO_CHECK_DELAY_SECONDS = 5.0
+AUTO_CHECK_INTERVAL_SECONDS = 20 * 60
 MAX_UPDATE_BYTES = 600 * 1024 * 1024
 MAX_FEED_BYTES = 2 * 1024 * 1024
 USER_AGENT = f"word-format-assistant/{__version__}"
@@ -736,6 +737,7 @@ class UpdateService:
         clock: Callable[[], float] = time.time,
         sleep_fn: Callable[[float], None] = time.sleep,
         auto_check_enabled: bool = True,
+        scheduler_interval: float = AUTO_CHECK_INTERVAL_SECONDS,
     ) -> None:
         self.current_version = normalize_version(current_version)
         self._public_key_hex = public_key_hex
@@ -745,10 +747,16 @@ class UpdateService:
         self._logger = logger or log_update
         self._clock = clock
         self._sleep = sleep_fn
+        self._custom_sleep = sleep_fn is not time.sleep
+        self._scheduler_interval = max(0.0, float(scheduler_interval))
         self._state_lock = threading.RLock()
         self._work_lock = threading.Lock()
         self._scheduler_lock = threading.Lock()
+        self._scheduler_cond = threading.Condition(self._scheduler_lock)
         self._scheduler_started = False
+        self._scheduler_thread: threading.Thread | None = None
+        self._scheduler_stop_event: threading.Event | None = None
+        self._scheduler_resume = False
         with self._scheduler_lock:
             self._auto_check_enabled = bool(auto_check_enabled)
         self._last_checked = self._load_last_checked()
@@ -822,9 +830,104 @@ class UpdateService:
 
     def set_auto_check_enabled(self, enabled: bool) -> None:
         value = bool(enabled)
-        with self._scheduler_lock:
+        with self._scheduler_cond:
+            was_enabled = self._auto_check_enabled
             self._auto_check_enabled = value
+            if value:
+                if self._scheduler_started and (
+                    not was_enabled
+                    or self._scheduler_thread is None
+                    or not self._scheduler_thread.is_alive()
+                ):
+                    if self._scheduler_thread is not None and self._scheduler_thread.is_alive():
+                        # 恢复已有调度器：立即尝试一次（仍受 6 小时节流约束）。
+                        self._scheduler_resume = True
+                        self._scheduler_cond.notify_all()
+                    else:
+                        self._scheduler_resume = False
+                        self._spawn_scheduler_locked(0.0)
+            else:
+                # 关闭开关即取消当前等待与待执行检查；不阻塞 UI 线程。
+                self._scheduler_resume = False
+                self._scheduler_cond.notify_all()
         self._log(f"启动自动检查更新已{'开启' if value else '关闭'}")
+
+    def _spawn_scheduler_locked(self, delay: float) -> None:
+        stop_event = threading.Event()
+        thread = threading.Thread(
+            target=self._background_check_runner,
+            args=(stop_event, max(0.0, float(delay))),
+            name="update-check",
+            daemon=True,
+        )
+        self._scheduler_stop_event = stop_event
+        self._scheduler_thread = thread
+        thread.start()
+
+    def _clear_scheduler_thread_locked(self, stop_event: threading.Event) -> None:
+        if self._scheduler_stop_event is stop_event:
+            self._scheduler_stop_event = None
+            self._scheduler_thread = None
+
+    def _scheduler_wait(self, stop_event: threading.Event, seconds: float) -> bool:
+        """等待下一个 tick；返回 True 表示被停止、关闭或立即恢复唤醒。"""
+        if seconds <= 0.0:
+            with self._scheduler_lock:
+                return stop_event.is_set() or not self._auto_check_enabled or self._scheduler_resume
+        if self._custom_sleep:
+            self._sleep(seconds)
+            with self._scheduler_lock:
+                return stop_event.is_set() or not self._auto_check_enabled or self._scheduler_resume
+        deadline = time.monotonic() + seconds
+        with self._scheduler_cond:
+            while True:
+                if stop_event.is_set() or not self._auto_check_enabled or self._scheduler_resume:
+                    return True
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    return False
+                self._scheduler_cond.wait(remaining)
+
+    def _background_check_runner(self, stop_event: threading.Event, initial_delay: float) -> None:
+        delay = max(0.0, float(initial_delay))
+        try:
+            while True:
+                with self._scheduler_cond:
+                    if stop_event.is_set() or not self._auto_check_enabled:
+                        self._clear_scheduler_thread_locked(stop_event)
+                        return
+                    if self._scheduler_resume:
+                        self._scheduler_resume = False
+                        delay = 0.0
+                if delay > 0.0 and self._scheduler_wait(stop_event, delay):
+                    delay = 0.0
+                    continue
+                with self._scheduler_cond:
+                    if stop_event.is_set() or not self._auto_check_enabled:
+                        continue
+                    if self._scheduler_resume:
+                        self._scheduler_resume = False
+                        delay = 0.0
+                        continue
+                try:
+                    self.check(force=False)
+                except Exception as exc:
+                    self._log(f"后台更新线程异常：{exc}")
+                delay = self._scheduler_interval
+        except Exception as exc:
+            self._log(f"后台更新线程异常：{exc}")
+        finally:
+            with self._scheduler_cond:
+                self._clear_scheduler_thread_locked(stop_event)
+
+    def stop_background_check(self) -> None:
+        """停止后台周期调度（非阻塞）；用于应用关闭退出。"""
+        with self._scheduler_cond:
+            self._scheduler_started = False
+            self._scheduler_resume = False
+            if self._scheduler_stop_event is not None:
+                self._scheduler_stop_event.set()
+            self._scheduler_cond.notify_all()
 
     def _update_state(self, **fields: Any) -> None:
         with self._state_lock:
@@ -1054,27 +1157,14 @@ class UpdateService:
             self._work_lock.release()
 
     def start_background_check(self, delay: float = AUTO_CHECK_DELAY_SECONDS) -> None:
-        with self._scheduler_lock:
-            if self._scheduler_started:
-                return
+        with self._scheduler_cond:
             self._scheduler_started = True
-
-        def runner() -> None:
-            if not self._is_auto_check_enabled():
+            if self._scheduler_thread is not None and self._scheduler_thread.is_alive():
                 return
-            try:
-                self._sleep(max(0.0, float(delay)))
-            except Exception:
-                pass
-            if not self._is_auto_check_enabled():
+            if not self._auto_check_enabled:
                 return
-            try:
-                self.check(force=False)
-            except Exception as exc:
-                self._log(f"后台更新线程异常：{exc}")
-
-        thread = threading.Thread(target=runner, name="update-check", daemon=True)
-        thread.start()
+            self._scheduler_resume = False
+            self._spawn_scheduler_locked(max(0.0, float(delay)))
 
     def verified_ready_file(self) -> dict[str, Any]:
         state = self.snapshot()

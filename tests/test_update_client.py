@@ -5,6 +5,7 @@ import functools
 import hashlib
 import json
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -110,6 +111,22 @@ def _service(
         logger=log_sink.append,
         clock=clock or (lambda: 1_800_000_000.0),
     )
+
+
+def _wait_until(predicate: Any, *, timeout: float = 2.0, interval: float = 0.01) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        threading.Event().wait(interval)
+    return bool(predicate())
+
+
+def _stop_background(service: UpdateService) -> None:
+    thread = service._scheduler_thread
+    service.stop_background_check()
+    if thread is not None:
+        thread.join(2.0)
 
 
 def _start_server(handler: type[BaseHTTPRequestHandler]) -> ThreadingHTTPServer:
@@ -469,19 +486,18 @@ def test_background_check_runs_once_after_delay(tmp_path: Path) -> None:
         temp_base=tmp_path / "wordfmt-update",
         state_file=tmp_path / "state.json",
         logger=lambda _message: None,
-        sleep_fn=lambda _delay: None,
+        scheduler_interval=60.0,
     )
-    service.start_background_check(delay=0.01)
-    service.start_background_check(delay=0.01)
-
-    deadline = threading.Event()
-    for _ in range(100):
-        if service.snapshot()["status"] == "ready":
-            break
-        deadline.wait(0.02)
-    state = service.snapshot()
-    assert state["status"] == "ready"
-    assert calls == 1
+    try:
+        service.start_background_check(delay=0.01)
+        service.start_background_check(delay=0.01)
+        assert _wait_until(lambda: service.snapshot()["status"] == "ready")
+        state = service.snapshot()
+        assert state["status"] == "ready"
+        assert calls == 1
+        assert len([t for t in threading.enumerate() if t.name == "update-check" and t.is_alive()]) == 1
+    finally:
+        _stop_background(service)
 
 
 def test_dismiss_hides_current_version_until_manual_check(tmp_path: Path) -> None:
@@ -589,21 +605,32 @@ def test_auto_check_switch_blocks_background_check_but_not_manual_check(
         temp_base=tmp_path / "wordfmt-update",
         state_file=tmp_path / "state.json",
         logger=logs.append,
-        sleep_fn=lambda _delay: None,
+        scheduler_interval=60.0,
     )
-    service.set_auto_check_enabled(False)
-    service.start_background_check(delay=0.01)
-    threading.Event().wait(0.2)
+    try:
+        service.set_auto_check_enabled(False)
+        service.start_background_check(delay=0.01)
+        threading.Event().wait(0.2)
 
-    assert loader_calls == 0
-    assert service.snapshot()["status"] == "idle"
-    assert any("启动自动检查更新已关闭" in line for line in logs)
+        assert loader_calls == 0
+        assert service.snapshot()["status"] == "idle"
+        assert any("启动自动检查更新已关闭" in line for line in logs)
+        assert not [t for t in threading.enumerate() if t.name == "update-check" and t.is_alive()]
 
-    service.set_auto_check_enabled(True)
-    state = service.check(force=True)
-    assert state["status"] == "ready", state
-    assert loader_calls == 1
-    assert Path(state["path"]).read_bytes() == content
+        # 手动强制检查不受自动开关与 6 小时节流限制
+        state = service.check(force=True)
+        assert state["status"] == "ready", state
+        assert loader_calls == 1
+        assert Path(state["path"]).read_bytes() == content
+        assert service.check(force=True)["status"] == "ready"
+        assert loader_calls == 2
+
+        service.set_auto_check_enabled(True)
+        assert any("启动自动检查更新已开启" in line for line in logs)
+        threading.Event().wait(0.05)
+        assert loader_calls == 2
+    finally:
+        _stop_background(service)
 
 
 def test_disabling_auto_check_during_delay_cancels_background_check(
@@ -636,14 +663,191 @@ def test_disabling_auto_check_during_delay_cancels_background_check(
         logger=lambda _message: None,
         sleep_fn=blocking_sleep,
     )
-    service.start_background_check(delay=0.01)
-    assert entered_sleep.wait(1.0)
-    service.set_auto_check_enabled(False)
-    release_sleep.set()
-    threading.Event().wait(0.2)
+    try:
+        service.start_background_check(delay=0.01)
+        assert entered_sleep.wait(1.0)
+        service.set_auto_check_enabled(False)
+        release_sleep.set()
+        assert _wait_until(lambda: not [t for t in threading.enumerate() if t.name == "update-check" and t.is_alive()])
 
-    assert loader_calls == 0
-    assert service.snapshot()["status"] == "idle"
+        assert loader_calls == 0
+        assert service.snapshot()["status"] == "idle"
+    finally:
+        release_sleep.set()
+        _stop_background(service)
+
+
+def test_periodic_background_check_respects_throttle_then_checks_again(
+    tmp_path: Path,
+) -> None:
+    key, pub = _keypair()
+    feed_dir = tmp_path / "feed"
+    _make_feed(feed_dir, "0.2.0", b"periodic-binary", key)
+    config = UpdateConfig(feed=str(feed_dir))
+    loader_calls = 0
+    now = [1_800_000_000.0]
+
+    def loader() -> UpdateConfig:
+        nonlocal loader_calls
+        loader_calls += 1
+        return config
+
+    service = UpdateService(
+        current_version="0.1.0",
+        public_key_hex=pub,
+        config_loader=loader,
+        temp_base=tmp_path / "wordfmt-update",
+        state_file=tmp_path / "state.json",
+        logger=lambda _message: None,
+        clock=lambda: now[0],
+        scheduler_interval=0.01,
+    )
+    try:
+        service.start_background_check(delay=0.0)
+        assert _wait_until(
+            lambda: loader_calls == 1 and service.snapshot()["status"] == "ready"
+        )
+        assert service.snapshot()["status"] == "ready"
+
+        threading.Event().wait(0.12)
+        assert loader_calls == 1
+
+        now[0] += 6 * 3600 + 1
+        assert _wait_until(
+            lambda: loader_calls == 2 and service.snapshot()["status"] == "ready"
+        )
+        assert loader_calls == 2
+        assert service.snapshot()["status"] == "ready"
+    finally:
+        _stop_background(service)
+
+
+def test_disable_stops_periodic_checks_and_reenable_resumes(tmp_path: Path) -> None:
+    key, pub = _keypair()
+    feed_dir = tmp_path / "feed"
+    _make_feed(feed_dir, "0.2.0", b"toggle-binary", key)
+    config = UpdateConfig(feed=str(feed_dir))
+    loader_calls = 0
+    now = [1_800_000_000.0]
+
+    def loader() -> UpdateConfig:
+        nonlocal loader_calls
+        loader_calls += 1
+        return config
+
+    service = UpdateService(
+        current_version="0.1.0",
+        public_key_hex=pub,
+        config_loader=loader,
+        temp_base=tmp_path / "wordfmt-update",
+        state_file=tmp_path / "state.json",
+        logger=lambda _message: None,
+        clock=lambda: now[0],
+        scheduler_interval=0.01,
+    )
+    try:
+        service.start_background_check(delay=0.0)
+        assert _wait_until(
+            lambda: loader_calls == 1 and service.snapshot()["status"] == "ready"
+        )
+        now[0] += 6 * 3600 + 1
+        assert _wait_until(
+            lambda: loader_calls == 2 and service.snapshot()["status"] == "ready"
+        )
+
+        service.set_auto_check_enabled(False)
+        assert _wait_until(lambda: service._scheduler_thread is None)
+        now[0] += 6 * 3600 + 1
+        threading.Event().wait(0.1)
+        assert loader_calls == 2
+
+        # 重新开启无需重启：立即检查一次并恢复周期 tick
+        service.set_auto_check_enabled(True)
+        assert _wait_until(
+            lambda: loader_calls == 3 and service.snapshot()["status"] == "ready"
+        )
+        assert service.snapshot()["status"] == "ready"
+        assert service._scheduler_thread is not None and service._scheduler_thread.is_alive()
+    finally:
+        _stop_background(service)
+
+
+def test_repeated_start_and_enable_keep_single_scheduler_thread(tmp_path: Path) -> None:
+    key, pub = _keypair()
+    feed_dir = tmp_path / "feed"
+    _make_feed(feed_dir, "0.2.0", b"single-thread-binary", key)
+    config = UpdateConfig(feed=str(feed_dir))
+    loader_calls = 0
+
+    def loader() -> UpdateConfig:
+        nonlocal loader_calls
+        loader_calls += 1
+        return config
+
+    service = UpdateService(
+        current_version="0.1.0",
+        public_key_hex=pub,
+        config_loader=loader,
+        temp_base=tmp_path / "wordfmt-update",
+        state_file=tmp_path / "state.json",
+        logger=lambda _message: None,
+        scheduler_interval=60.0,
+    )
+    try:
+        service.start_background_check(delay=0.01)
+        first_thread = service._scheduler_thread
+        assert first_thread is not None
+        service.start_background_check(delay=0.01)
+        service.start_background_check(delay=0.01)
+        service.set_auto_check_enabled(True)
+        service.set_auto_check_enabled(True)
+
+        assert _wait_until(lambda: loader_calls == 1)
+        assert service._scheduler_thread is first_thread
+        assert first_thread.is_alive()
+        assert len([t for t in threading.enumerate() if t.name == "update-check" and t.is_alive()]) == 1
+    finally:
+        _stop_background(service)
+
+
+def test_stop_background_check_exits_thread_and_stops_future_ticks(tmp_path: Path) -> None:
+    key, pub = _keypair()
+    feed_dir = tmp_path / "feed"
+    _make_feed(feed_dir, "0.2.0", b"stop-binary", key)
+    config = UpdateConfig(feed=str(feed_dir))
+    loader_calls = 0
+    now = [1_800_000_000.0]
+
+    def loader() -> UpdateConfig:
+        nonlocal loader_calls
+        loader_calls += 1
+        return config
+
+    service = UpdateService(
+        current_version="0.1.0",
+        public_key_hex=pub,
+        config_loader=loader,
+        temp_base=tmp_path / "wordfmt-update",
+        state_file=tmp_path / "state.json",
+        logger=lambda _message: None,
+        clock=lambda: now[0],
+        scheduler_interval=0.01,
+    )
+    try:
+        service.start_background_check(delay=0.0)
+        assert _wait_until(lambda: loader_calls == 1)
+        thread = service._scheduler_thread
+        assert thread is not None
+        service.stop_background_check()
+        thread.join(2.0)
+        assert not thread.is_alive()
+
+        now[0] += 6 * 3600 + 1
+        threading.Event().wait(0.05)
+        assert loader_calls == 1
+        assert service._scheduler_thread is None
+    finally:
+        _stop_background(service)
 
 
 def test_public_repo_direct_download_uses_github_without_token_or_api(

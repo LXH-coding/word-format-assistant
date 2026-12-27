@@ -1140,6 +1140,15 @@ def main() -> int:
         except Exception as exc:
             logger.warning("退出时保存窗口位置失败：%s", exc)
         try:
+            from app.update.client import get_update_service
+
+            service = get_update_service()
+            stop_background_check = getattr(service, "stop_background_check", None)
+            if callable(stop_background_check):
+                stop_background_check()
+        except Exception as exc:
+            logger.warning("退出时停止后台更新检查失败：%s", exc)
+        try:
             from app.update.helper import trigger_pending_install
 
             trigger_pending_install()
