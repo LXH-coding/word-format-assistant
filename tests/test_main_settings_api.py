@@ -112,6 +112,20 @@ def test_get_bootstrap_exposes_backend_vocab(monkeypatch: pytest.MonkeyPatch) ->
     assert result["align_labels"] == ALIGN_LABELS
 
 
+def test_frontend_vocab_fallback_matches_backend_vocab() -> None:
+    from app.engine.plan import ALIGN_LABELS, FIELD_LABELS, SCOPE_LABELS
+
+    fallback_path = (
+        Path(__file__).resolve().parent.parent / "app" / "ui" / "src" / "vocabFallback.json"
+    )
+    fallback = json.loads(fallback_path.read_text(encoding="utf-8"))
+    assert fallback == {
+        "scope_labels": SCOPE_LABELS,
+        "field_labels": FIELD_LABELS,
+        "align_labels": ALIGN_LABELS,
+    }
+
+
 def test_compute_sidebar_bounds_open_keeps_right_edge() -> None:
     base_1x = (600, 100, 980, 860)
     opened_1x = _compute_sidebar_bounds(*base_1x, 1.0, True, None)

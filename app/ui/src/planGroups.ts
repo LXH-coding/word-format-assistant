@@ -1,4 +1,5 @@
 import type { CheckReport, PlanItem, PlanResult, PresetItem, RoleOption } from './types';
+import fallbackVocab from './vocabFallback.json';
 
 export type PlanFilter = 'uncertain' | 'change' | 'all' | 'done';
 export type GroupId = 'uncertain' | 'extra' | 'heading' | 'body' | 'captions' | 'table_text' | 'other' | 'done';
@@ -87,9 +88,11 @@ const CATEGORY_DEFS: {
   { id: 'other', label: '其他段落', tone: 'slate' },
 ];
 
-let SCOPE_LABELS: Record<string, string> = {};
-let FIELD_LABELS: Record<string, string> = {};
-let ALIGN_LABELS: Record<string, string> = {};
+// 兜底词表由 tests/test_main_settings_api.py 断言与后端 plan.py 词表一致；
+// 正常路径始终由 bootstrap 下发的词表覆盖。
+let SCOPE_LABELS: Record<string, string> = { ...fallbackVocab.scope_labels };
+let FIELD_LABELS: Record<string, string> = { ...fallbackVocab.field_labels };
+let ALIGN_LABELS: Record<string, string> = { ...fallbackVocab.align_labels };
 
 export interface VocabLabels {
   scope_labels?: Record<string, string>;
@@ -97,11 +100,11 @@ export interface VocabLabels {
   align_labels?: Record<string, string>;
 }
 
-/** 词表由 Python 侧经 get_bootstrap 下发；前端只保留分组与展示顺序。 */
+/** 词表由 Python 侧经 get_bootstrap 下发；缺失字段回退到兜底词表，前端只保留分组与展示顺序。 */
 export function configureVocab(labels: VocabLabels): void {
-  SCOPE_LABELS = labels.scope_labels ?? {};
-  FIELD_LABELS = labels.field_labels ?? {};
-  ALIGN_LABELS = labels.align_labels ?? {};
+  SCOPE_LABELS = { ...fallbackVocab.scope_labels, ...(labels.scope_labels ?? {}) };
+  FIELD_LABELS = { ...fallbackVocab.field_labels, ...(labels.field_labels ?? {}) };
+  ALIGN_LABELS = { ...fallbackVocab.align_labels, ...(labels.align_labels ?? {}) };
 }
 
 const COMMON_ROLE_ORDER = [
