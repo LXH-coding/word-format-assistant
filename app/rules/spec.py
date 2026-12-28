@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import copy
+import os
 import re
+import secrets
 import sys
+import threading
 import winreg
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -167,6 +171,8 @@ def _validate_role_spec(field: str, spec: Any, errors: list[str]) -> None:
             errors.append(f"{field}.outline_level: 必须是 1 到 10 的整数")
     if "style_name" in spec and not isinstance(spec["style_name"], str):
         errors.append(f"{field}.style_name: 必须是字符串")
+    if "apply_style" in spec and not isinstance(spec["apply_style"], bool):
+        errors.append(f"{field}.apply_style: 必须是 true 或 false")
     if "numbering" in spec:
         numbering = spec["numbering"]
         if not isinstance(numbering, dict):
@@ -217,8 +223,18 @@ def validate_preset(data: Any) -> dict[str, Any]:
     if header is not None:
         if not isinstance(header, dict):
             errors.append("header: 必须是字典")
-        elif "text" in header and not isinstance(header["text"], str):
-            errors.append("header.text: 必须是字符串")
+        else:
+            if "text" in header and not isinstance(header["text"], str):
+                errors.append("header.text: 必须是字符串")
+            for key in ("font_cn", "font_en"):
+                if key in header and (not isinstance(header[key], str) or not header[key].strip()):
+                    errors.append(f"header.{key}: 必须是非空字符串")
+            if "size_pt" in header:
+                _check_num(errors, "header.size_pt", header["size_pt"], positive=True)
+            if "bold" in header and not isinstance(header["bold"], bool):
+                errors.append("header.bold: 必须是 true 或 false")
+            if "align" in header and header["align"] not in ALIGN_VALUES:
+                errors.append(f"header.align: 必须是 left / center / right / justify 之一（当前为 {header['align']!r}）")
 
     pn = data.get("page_number")
     if pn is not None:
@@ -390,7 +406,7 @@ def resolve_fonts(preset: dict[str, Any], available_fonts: set[str] | None = Non
 
 def _load_yaml_file(path: Path) -> dict[str, Any]:
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
     except yaml.YAMLError as exc:
         raise PresetError(f"预设文件 {path.name} 不是有效 YAML：{exc}") from exc
     if not isinstance(data, dict):
@@ -403,19 +419,37 @@ def _candidate_dirs(custom_dir: Path | None = None) -> list[Path]:
     return [custom_dir or custom_presets_dir(), presets_dir()]
 
 
+def _clean_preset_stem(stem: str) -> str:
+    raw = str(stem or "")
+    if raw.startswith("customfile__"):
+        raw = raw[len("customfile__") :]
+    return raw
+
+
 def find_preset_file(ref: str, custom_dir: Path | None = None) -> Path:
     direct = Path(ref)
     if direct.suffix.lower() in (".yaml", ".yml") and direct.is_file():
         return direct
-    for folder in _candidate_dirs(custom_dir):
+    cdir = custom_dir or custom_presets_dir()
+    builtin_dir = presets_dir()
+    ref_key = _clean_preset_stem(ref)
+    custom_conflict = str(ref).startswith("customfile__")
+    exact_dirs = (cdir,) if custom_conflict else (builtin_dir, cdir)
+    # 内置 id 与文件优先：自定义目录中即使存在同名冲突文件，也不能顶掉内置预设。
+    for folder in exact_dirs:
         if not folder.is_dir():
             continue
-        exact = folder / f"{ref}.yaml"
-        if exact.is_file():
-            return exact
+        for suffix in (".yaml", ".yml"):
+            exact = folder / f"{ref_key}{suffix}"
+            if exact.is_file():
+                return exact
+    name_dirs = (cdir,) if custom_conflict else (cdir, builtin_dir)
+    for folder in name_dirs:
+        if not folder.is_dir():
+            continue
         for path in sorted(folder.glob("*.yaml")) + sorted(folder.glob("*.yml")):
             try:
-                data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+                data = yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
                 if isinstance(data, dict) and data.get("name") == ref:
                     return path
             except Exception:
@@ -453,9 +487,22 @@ def load_preset(ref: str | Path | dict[str, Any], custom_dir: Path | None = None
     return _load(ref, [])
 
 
+def _builtin_stems() -> set[str]:
+    folder = presets_dir()
+    if not folder.is_dir():
+        return set()
+    return {path.stem for path in list(folder.glob("*.yaml")) + list(folder.glob("*.yml"))}
+
+
+def _custom_paths(folder: Path) -> list[Path]:
+    if not folder.is_dir():
+        return []
+    return sorted(folder.glob("*.yaml")) + sorted(folder.glob("*.yml"))
+
+
 def list_presets(custom_dir: Path | None = None) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
+    builtin_ids: set[str] = set()
     builtin = presets_dir()
     if builtin.is_dir():
         for path in sorted(builtin.glob("*.yaml")):
@@ -464,20 +511,26 @@ def list_presets(custom_dir: Path | None = None) -> list[dict[str, Any]]:
             except PresetError:
                 continue
             items.append({"id": path.stem, "name": str(data.get("name") or path.stem), "builtin": True})
-            seen_ids.add(path.stem)
+            builtin_ids.add(path.stem)
 
     cdir = custom_dir or custom_presets_dir()
-    if cdir.is_dir():
-        for path in sorted(cdir.glob("*.yaml")):
-            try:
-                data = _load_yaml_file(path)
-            except PresetError:
-                continue
-            pid = path.stem
-            if pid in seen_ids:
-                items = [x for x in items if x["id"] != pid]
-            items.append({"id": pid, "name": str(data.get("name") or pid), "builtin": False})
-            seen_ids.add(pid)
+    seen_custom_ids: set[str] = set()
+    for path in _custom_paths(cdir):
+        try:
+            data = _load_yaml_file(path)
+        except PresetError:
+            continue
+        stem = path.stem
+        name = str(data.get("name") or stem)
+        if stem in builtin_ids:
+            pid = f"customfile__{stem}"
+            name = f"{name}（与内置同名）"
+        else:
+            pid = stem
+        if pid in seen_custom_ids or (not stem in builtin_ids and pid in builtin_ids):
+            continue
+        seen_custom_ids.add(pid)
+        items.append({"id": pid, "name": name, "builtin": False, "file_stem": stem})
     return items
 
 
@@ -486,23 +539,197 @@ def _safe_stem(text: str) -> str:
     return cleaned or "custom_preset"
 
 
+def _is_safe_preset_id(value: Any) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    if value in (".", "..") or ".." in value:
+        return False
+    if "/" in value or "\\" in value or Path(value).name != value:
+        return False
+    return True
+
+
+def _new_custom_stem(custom_dir: Path) -> str:
+    builtin_stems = _builtin_stems()
+    for _ in range(200):
+        stem = f"custom_{datetime.now().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+        if stem in builtin_stems:
+            continue
+        if any((custom_dir / f"{stem}{suffix}").exists() for suffix in (".yaml", ".yml")):
+            continue
+        return stem
+    raise PresetError("无法生成唯一的自定义预设标识，请稍后重试")
+
+
+def _normalize_new_preset(
+    preset: Any,
+    source_meta: dict[str, Any] | None = None,
+    *,
+    apply_source_meta: bool = False,
+) -> dict[str, Any]:
+    if not isinstance(preset, dict):
+        raise PresetError("预设根节点必须是字典（mapping）")
+    clean = copy.deepcopy(preset)
+    clean.setdefault("name", "自定义预设")
+    try:
+        clean["version"] = int(clean.get("version", 1))
+    except (TypeError, ValueError) as exc:
+        raise PresetError("version: 必须是整数") from exc
+    clean["extends"] = None
+    if apply_source_meta and source_meta is not None:
+        clean["source_meta"] = copy.deepcopy(source_meta)
+    return validate_preset(clean)
+
+
+def _write_new_custom_file(
+    clean: dict[str, Any],
+    custom_dir: Path | None = None,
+    filename: str | None = None,
+) -> dict[str, Any]:
+    cdir = custom_dir or custom_presets_dir()
+    cdir.mkdir(parents=True, exist_ok=True)
+    target: Path | None = None
+    if filename:
+        stem = _safe_stem(filename)
+        if stem not in _builtin_stems() and not any((cdir / f"{stem}{s}").exists() for s in (".yaml", ".yml")):
+            target = cdir / f"{stem}.yaml"
+    if target is None:
+        stem = _new_custom_stem(cdir)
+        target = cdir / f"{stem}.yaml"
+    text = yaml.safe_dump(clean, allow_unicode=True, sort_keys=False, default_flow_style=False)
+    try:
+        with target.open("x", encoding="utf-8") as handle:
+            handle.write(text)
+    except FileExistsError:
+        stem = _new_custom_stem(cdir)
+        target = cdir / f"{stem}.yaml"
+        with target.open("x", encoding="utf-8") as handle:
+            handle.write(text)
+    return {"id": target.stem, "name": clean["name"], "builtin": False, "path": str(target)}
+
+
 def save_custom_preset(
     preset: dict[str, Any],
     custom_dir: Path | None = None,
     filename: str | None = None,
 ) -> dict[str, Any]:
-    clean = {k: v for k, v in preset.items() if k != "extends"}
+    clean = _normalize_new_preset(preset)
+    return _write_new_custom_file(clean, custom_dir=custom_dir, filename=filename)
+
+
+def save_imported_preset(
+    draft: dict[str, Any],
+    source_meta: dict[str, Any] | None = None,
+    custom_dir: Path | None = None,
+) -> dict[str, Any]:
+    clean = _normalize_new_preset(draft, source_meta=source_meta, apply_source_meta=True)
+    return _write_new_custom_file(clean, custom_dir=custom_dir)
+
+
+def _resolve_entry(preset_id: str, custom_dir: Path | None = None) -> dict[str, Any] | None:
+    if not _is_safe_preset_id(preset_id):
+        raise PresetError("预设标识无效")
+    for item in list_presets(custom_dir=custom_dir):
+        if item["id"] == preset_id:
+            return item
+    return None
+
+
+def _custom_file_for_entry(entry: dict[str, Any], custom_dir: Path | None = None) -> Path:
+    stem = str(entry.get("file_stem") or _clean_preset_stem(str(entry.get("id") or "")))
+    if not _is_safe_preset_id(stem):
+        raise PresetError("预设标识无效")
+    cdir = custom_dir or custom_presets_dir()
+    resolved_custom = cdir.resolve()
+    for suffix in (".yaml", ".yml"):
+        candidate = cdir / f"{stem}{suffix}"
+        try:
+            if candidate.is_file() and candidate.resolve().parent == resolved_custom and candidate.parent == cdir:
+                return candidate
+        except OSError:
+            continue
+    raise PresetError(f"找不到自定义预设「{entry.get('id') or stem}」")
+
+
+def get_preset_detail(preset_id: str, custom_dir: Path | None = None) -> dict[str, Any]:
+    entry = _resolve_entry(preset_id, custom_dir=custom_dir)
+    if entry is None:
+        raise PresetError(f"找不到预设「{preset_id}」")
+    if entry.get("builtin"):
+        path = presets_dir() / f"{entry['id']}.yaml"
+        if not path.is_file():
+            path = presets_dir() / f"{entry['id']}.yml"
+        preset = load_preset(path, custom_dir=custom_dir)
+        return {"preset": preset, "path": str(path), "builtin": True}
+    path = _custom_file_for_entry(entry, custom_dir=custom_dir)
+    preset = load_preset(path, custom_dir=custom_dir)
+    return {"preset": preset, "path": str(path), "builtin": False}
+
+
+def update_custom_preset(
+    preset_id: str,
+    draft: dict[str, Any],
+    custom_dir: Path | None = None,
+) -> dict[str, Any]:
+    if not _is_safe_preset_id(preset_id):
+        raise PresetError("预设标识无效")
+    entry = _resolve_entry(preset_id, custom_dir=custom_dir)
+    if entry is None:
+        raise PresetError(f"找不到自定义预设「{preset_id}」")
+    if entry.get("builtin"):
+        raise PresetError(f"内置预设「{preset_id}」不能修改，请另存为自定义预设")
+    if not isinstance(draft, dict):
+        raise PresetError("预设根节点必须是字典（mapping）")
+    path = _custom_file_for_entry(entry, custom_dir=custom_dir)
+    clean = copy.deepcopy(draft)
+    if "source_meta" not in clean:
+        try:
+            old = yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
+        except Exception:
+            old = {}
+        if isinstance(old, dict) and "source_meta" in old:
+            clean["source_meta"] = copy.deepcopy(old["source_meta"])
     clean.setdefault("name", "自定义预设")
-    clean["version"] = int(clean.get("version", 1))
+    try:
+        clean["version"] = int(clean.get("version", 1))
+    except (TypeError, ValueError) as exc:
+        raise PresetError("version: 必须是整数") from exc
     clean["extends"] = None
     validate_preset(clean)
-    cdir = custom_dir or custom_presets_dir()
-    cdir.mkdir(parents=True, exist_ok=True)
-    stem = _safe_stem(filename or clean["name"])
-    target = cdir / f"{stem}.yaml"
-    if target.exists():
-        stem = _safe_stem(f"{stem}_{clean['name']}") if stem != _safe_stem(clean["name"]) else stem
-        target = cdir / f"{stem}.yaml"
     text = yaml.safe_dump(clean, allow_unicode=True, sort_keys=False, default_flow_style=False)
-    target.write_text(text, encoding="utf-8")
-    return {"id": target.stem, "name": clean["name"], "builtin": False, "path": str(target)}
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp_path.write_text(text, encoding="utf-8")
+        os.replace(tmp_path, path)
+    finally:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return {"preset": clean, "presets": list_presets(custom_dir=custom_dir), "path": str(path)}
+
+
+def import_preset_from_file(source_path: str | Path, custom_dir: Path | None = None) -> dict[str, Any]:
+    path = Path(source_path)
+    if not path.is_file():
+        raise PresetError(f"找不到 YAML 文件：{path}")
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    except yaml.YAMLError as exc:
+        raise PresetError(f"YAML 解析失败：{exc}") from exc
+    if not isinstance(raw, dict):
+        raise PresetError("YAML 内容为空或不是字典")
+    expanded = load_preset(path, custom_dir=custom_dir)
+    expanded.setdefault("name", path.stem)
+    saved = save_imported_preset(expanded, custom_dir=custom_dir)
+    return {
+        "saved": {
+            "id": saved["id"],
+            "name": saved["name"],
+            "builtin": False,
+            "path": saved.get("path"),
+        },
+        "presets": list_presets(custom_dir=custom_dir),
+        "preset": copy.deepcopy(expanded),
+    }

@@ -682,6 +682,15 @@ class Api:
         except Exception as exc:
             return self._handle_error(exc, "提取模板规则")
 
+    def rebase_extraction(self, extraction: dict[str, Any], base_preset_id: str) -> dict[str, Any]:
+        try:
+            from app.rules.extract import rebase_extraction
+
+            data = rebase_extraction(extraction, base_preset_id)
+            return {"ok": True, "extraction": data}
+        except Exception as exc:
+            return self._handle_error(exc, "切换基础预设")
+
     def preview_mapping(
         self,
         extraction: dict[str, Any],
@@ -711,6 +720,103 @@ class Api:
             return {"ok": True, "saved": saved, "presets": list_presets()}
         except Exception as exc:
             return self._handle_error(exc, "保存自定义预设")
+
+    def save_imported_preset(
+        self,
+        draft: dict[str, Any],
+        source_meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        try:
+            from app.rules.spec import list_presets, save_imported_preset
+
+            saved = save_imported_preset(draft, source_meta=source_meta)
+            item = {
+                "id": saved["id"],
+                "name": saved["name"],
+                "builtin": False,
+                "path": saved.get("path"),
+            }
+            return {"ok": True, "saved": item, "presets": list_presets()}
+        except Exception as exc:
+            return self._handle_error(exc, "保存导入预设")
+
+    def get_preset_detail(self, preset_id: str) -> dict[str, Any]:
+        try:
+            from app.rules.spec import get_preset_detail
+
+            detail = get_preset_detail(preset_id)
+            return {
+                "ok": True,
+                "preset": detail["preset"],
+                "path": detail["path"],
+                "builtin": bool(detail["builtin"]),
+            }
+        except Exception as exc:
+            return self._handle_error(exc, "读取预设详情")
+
+    def update_custom_preset(self, preset_id: str, draft: dict[str, Any]) -> dict[str, Any]:
+        try:
+            from app.rules.spec import update_custom_preset
+
+            result = update_custom_preset(preset_id, draft)
+            return {
+                "ok": True,
+                "preset": result["preset"],
+                "presets": result["presets"],
+                "path": result.get("path"),
+            }
+        except Exception as exc:
+            return self._handle_error(exc, "更新自定义预设")
+
+    def import_preset_file(self) -> dict[str, Any]:
+        try:
+            from app.rules.spec import import_preset_from_file
+
+            path = _open_file_dialog(
+                "导入预设 YAML",
+                "YAML 文件 (*.yaml;*.yml)|*.yaml;*.yml|所有文件 (*.*)|*.*",
+                owner_hwnd=self._owner_hwnd(),
+            )
+            if not path:
+                return {"ok": True, "cancelled": True}
+            result = import_preset_from_file(path)
+            return {
+                "ok": True,
+                "saved": result["saved"],
+                "presets": result["presets"],
+            }
+        except Exception as exc:
+            return self._handle_error(exc, "导入预设 YAML")
+
+    def export_custom_preset(self, preset_id: str) -> dict[str, Any]:
+        try:
+            import re as _re
+
+            import yaml
+
+            from app.rules.spec import get_preset_detail
+
+            detail = get_preset_detail(preset_id)
+            preset = detail["preset"]
+            name = str(preset.get("name") or preset_id)
+            safe_name = _re.sub(r'[\\/:*?"<>|]', "_", name).strip().strip(".") or preset_id
+            path = _open_file_dialog(
+                "导出预设 YAML",
+                "YAML 文件 (*.yaml;*.yml)|*.yaml;*.yml|所有文件 (*.*)|*.*",
+                owner_hwnd=self._owner_hwnd(),
+                save=True,
+                default_name=f"{safe_name}.yaml",
+            )
+            if not path:
+                return {"ok": True, "cancelled": True}
+            target = Path(path)
+            if target.suffix.lower() not in (".yaml", ".yml"):
+                target = target.with_name(target.name + ".yaml")
+            text = yaml.safe_dump(preset, allow_unicode=True, sort_keys=False, default_flow_style=False)
+            target.write_text(text, encoding="utf-8")
+            return {"ok": True, "path": str(target)}
+        except Exception as exc:
+            return self._handle_error(exc, "导出预设 YAML")
 
     def _logical_window_x(self) -> int | None:
         try:
@@ -937,36 +1043,22 @@ class Api:
 
     def delete_custom_preset(self, preset_id: str) -> dict[str, Any]:
         try:
-            from app.paths import custom_presets_dir
-            from app.rules.spec import list_presets, presets_dir
+            from app.rules.spec import (
+                _custom_file_for_entry,
+                _is_safe_preset_id,
+                _resolve_entry,
+                list_presets,
+            )
 
-            if (
-                not isinstance(preset_id, str)
-                or not preset_id
-                or preset_id in (".", "..")
-                or "/" in preset_id
-                or "\\" in preset_id
-                or Path(preset_id).name != preset_id
-            ):
+            if not _is_safe_preset_id(preset_id):
                 raise ValueError("预设标识无效")
-            if any(item["id"] == preset_id and item["builtin"] for item in list_presets()) or (
-                presets_dir() / f"{preset_id}.yaml"
-            ).is_file():
-                raise ValueError(f"内置预设「{preset_id}」不能删除")
-            custom_dir = custom_presets_dir()
-            resolved_custom = custom_dir.resolve()
-            targets: list[Path] = []
-            for suffix in (".yaml", ".yml"):
-                candidate = custom_dir / f"{preset_id}{suffix}"
-                try:
-                    if candidate.is_file() and candidate.resolve().parent == resolved_custom:
-                        targets.append(candidate)
-                except OSError:
-                    continue
-            if not targets:
+            entry = _resolve_entry(preset_id)
+            if entry is None:
                 raise ValueError(f"找不到自定义预设「{preset_id}」")
-            for target in targets:
-                target.unlink()
+            if entry.get("builtin"):
+                raise ValueError(f"内置预设「{preset_id}」不能删除")
+            target = _custom_file_for_entry(entry)
+            target.unlink()
             return {"ok": True, "presets": list_presets()}
         except Exception as exc:
             return self._handle_error(exc, "删除自定义预设")
