@@ -751,7 +751,7 @@ def _apply_header_part(root: etree._Element, intent: dict[str, Any]) -> None:
         _set_paragraph_alignment(paragraph, align)
     target: dict[str, Any] = {}
     header_font = intent["header_font"]
-    for key in ("font_cn", "font_en", "size_pt"):
+    for key in ("font_cn", "font_en", "size_pt", "bold"):
         if key in header_font and header_font[key] is not None:
             target[key] = header_font[key]
     _append_text_run(paragraph, desired, target)
@@ -957,8 +957,14 @@ def _apply_headers_footers(
             _apply_header_part(root, intent)
             pkg.set_part(part, _xml_bytes(root))
             touched += 1
-    elif header is not None and (intent["header_font"].get("font_cn") or intent["header_font"].get("size_pt")):
-        # 仅规范已有非空页眉的字体/对齐，不强行覆盖学校名称
+    elif header is not None and (
+        any(
+            intent["header_font"].get(key) is not None
+            for key in ("font_cn", "font_en", "size_pt", "bold")
+        )
+        or intent["header_align"]
+    ):
+        # 仅规范已有非空页眉的字体/加粗/对齐，不强行覆盖学校名称
         for part in sorted(n for n in pkg.name_set if n.startswith("word/header") and n.endswith(".xml")):
             existing = _read_xml_part(pkg, part)
             if existing is None:

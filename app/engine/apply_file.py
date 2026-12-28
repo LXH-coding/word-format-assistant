@@ -338,7 +338,7 @@ def _process_apply_file(
             item_target = intent["target"]
             role = intent["role"]
             style_id = None
-            if scope == "all" and not info.get("in_table"):
+            if scope == "all" and not info.get("in_table") and intent.get("apply_style", True):
                 style_id = resolver.find_paragraph_style_id(intent["style_role"], intent["style_name"])
             numbering_ok = _apply_paragraph_target(
                 paragraph,

@@ -777,3 +777,139 @@ def test_api_batch_thread_cancel_and_write_guard(monkeypatch: pytest.MonkeyPatch
     assert final["status"] == "cancelled"
     assert final["cancel_requested"] is True
     assert final["result"]["status"] == "cancelled"
+
+
+def _body_paragraph_with_preset(tmp_path: Path, preset: dict[str, Any]) -> tuple[Path, etree._Element]:
+    source = tmp_path / "source"
+    source.mkdir(parents=True, exist_ok=True)
+    doc_path = _create_doc(
+        source / "style_toggle.docx",
+        ["这是用于验证套用样式开关的正文段落，内容足够长且以句号结束。"],
+    )
+    result = process_batch(source, preset, mode="apply", scope="all", open_paths=set())
+    assert result["success"] == 1
+    output = Path(result["results"][0]["output_path"])
+    return output, _read_xml(output, "word/document.xml")
+
+
+def test_apply_style_false_keeps_pstyle_but_still_applies_font_and_paragraph(tmp_path: Path) -> None:
+    preset = {
+        "name": "不套样式",
+        "roles": {
+            "body": {
+                "font_cn": "宋体",
+                "font_en": "Times New Roman",
+                "size_pt": 14,
+                "apply_style": False,
+            }
+        },
+    }
+    output, root = _body_paragraph_with_preset(tmp_path / "false", preset)
+    para = root.find(".//w:body/w:p", NS)
+    assert para is not None
+    assert para.find("w:pPr/w:pStyle", NS) is None
+    assert para.find("w:pPr/w:spacing", NS) is None
+    rpr = para.find("w:r/w:rPr", NS)
+    assert rpr.find("w:sz", NS).get(W + "val") == "28"
+    assert rpr.find("w:rFonts", NS).get(W + "eastAsia") == "宋体"
+
+
+def test_apply_style_default_and_true_write_pstyle(tmp_path: Path) -> None:
+    base = {
+        "name": "套样式",
+        "roles": {
+            "body": {
+                "font_cn": "宋体",
+                "font_en": "Times New Roman",
+                "size_pt": 12,
+            }
+        },
+    }
+    _, root_default = _body_paragraph_with_preset(tmp_path / "default", base)
+    para_default = root_default.find(".//w:body/w:p", NS)
+    assert para_default is not None
+    pstyle_default = para_default.find("w:pPr/w:pStyle", NS)
+    assert pstyle_default is not None and pstyle_default.get(W + "val") == "Normal"
+
+    explicit = {
+        "name": "显式套样式",
+        "roles": {
+            "body": {
+                "font_cn": "宋体",
+                "font_en": "Times New Roman",
+                "size_pt": 12,
+                "apply_style": True,
+            }
+        },
+    }
+    _, root_true = _body_paragraph_with_preset(tmp_path / "true", explicit)
+    para_true = root_true.find(".//w:body/w:p", NS)
+    assert para_true is not None
+    pstyle_true = para_true.find("w:pPr/w:pStyle", NS)
+    assert pstyle_true is not None and pstyle_true.get(W + "val") == "Normal"
+
+
+def test_header_bold_only_and_align_only_keep_existing_text(tmp_path: Path) -> None:
+    for name, header_spec, check in (
+        ("bold_only", {"bold": True}, "bold"),
+        ("align_only", {"align": "center"}, "align"),
+    ):
+        base = tmp_path / name
+        source = base / "source"
+        source.mkdir(parents=True)
+        doc_path = build_table_header(source / "header.docx")
+        preset = {"name": f"页眉-{name}", "header": header_spec}
+        result = process_batch(source, preset, mode="apply", scope="header_footer", open_paths=set())
+        assert result["success"] == 1
+        output = Path(result["results"][0]["output_path"])
+        header_xml = _read_xml(output, "word/header1.xml")
+        assert "".join(header_xml.itertext()).strip() == "内部资料 注意保存"
+        if check == "bold":
+            runs = header_xml.findall(".//w:r", NS)
+            assert any(
+                r.find("w:rPr/w:b", NS) is not None
+                and r.find("w:rPr/w:b", NS).get(W + "val") == "1"
+                for r in runs
+            )
+        else:
+            jc = header_xml.find(".//w:pPr/w:jc", NS)
+            assert jc is not None and jc.get(W + "val") == "center"
+
+
+def test_header_text_and_bold_writes_bold_run(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    build_table_header(source / "header.docx")
+    preset = {"name": "新页眉加粗", "header": {"text": "新页眉文字", "bold": True}}
+    result = process_batch(source, preset, mode="apply", scope="header_footer", open_paths=set())
+    assert result["success"] == 1
+    output = Path(result["results"][0]["output_path"])
+    header_xml = _read_xml(output, "word/header1.xml")
+    assert "".join(header_xml.itertext()).strip() == "新页眉文字"
+    run = header_xml.find(".//w:r", NS)
+    assert run is not None
+    bold = run.find("w:rPr/w:b", NS)
+    assert bold is not None and bold.get(W + "val") == "1"
+
+
+def test_thesis_general_header_font_only_keeps_existing_school_text(tmp_path: Path) -> None:
+    from app.rules.spec import load_preset
+
+    source = tmp_path / "source"
+    source.mkdir()
+    build_table_header(source / "thesis_header.docx")
+    preset = load_preset("thesis_general")
+    result = process_batch(source, preset, mode="apply", scope="header_footer", open_paths=set())
+    assert result["success"] == 1
+    output = Path(result["results"][0]["output_path"])
+    header_xml = _read_xml(output, "word/header1.xml")
+    assert "".join(header_xml.itertext()).strip() == "内部资料 注意保存"
+    jc = header_xml.find(".//w:pPr/w:jc", NS)
+    assert jc is not None and jc.get(W + "val") == "center"
+    run = header_xml.find(".//w:r", NS)
+    assert run is not None
+    rpr = run.find("w:rPr", NS)
+    assert rpr is not None
+    assert rpr.find("w:rFonts", NS).get(W + "eastAsia") == "楷体_GB2312"
+    assert rpr.find("w:sz", NS).get(W + "val") == "28"
+    assert rpr.find("w:b", NS) is not None

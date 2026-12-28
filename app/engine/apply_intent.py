@@ -115,6 +115,7 @@ def paragraph_intents(
                 "current": current,
                 "style_role": style_role,
                 "style_name": role_spec.get("style_name"),
+                "apply_style": bool(role_spec.get("apply_style", True)),
                 "keyword_spans": keyword_spans or None,
                 "citation_superscript": bool(target.get("citation_superscript")),
                 "reference_prefix": reference_prefix_policy(item),
@@ -149,7 +150,15 @@ def header_footer_intent(preset: dict[str, Any], scope: str) -> dict[str, Any]:
         else {}
     )
     header_active = bool(
-        header is not None and (header.get("text") or header.get("font_cn") or header.get("size_pt"))
+        header is not None
+        and (
+            header.get("text")
+            or header.get("font_cn")
+            or header.get("font_en")
+            or (header.get("size_pt") is not None)
+            or ("bold" in header and header.get("bold") is not None)
+            or header.get("align")
+        )
     )
     return {
         "page": page,

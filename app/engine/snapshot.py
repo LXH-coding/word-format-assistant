@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import queue
 import re
 import threading
@@ -101,7 +102,35 @@ def _safe_stem(text: str) -> str:
     return (cleaned or "文档")[:80]
 
 
-def write_snapshot(xml_text: str, doc_name: str = "文档", backup_root: Path | None = None) -> Path:
+def _write_snapshot_meta(
+    target: Path,
+    *,
+    doc_name: str,
+    source_path: str | None,
+) -> None:
+    try:
+        meta = {
+            "version": 1,
+            "doc_name": doc_name,
+            "source_path": source_path or None,
+            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "file_name": target.name,
+            "file_size": int(target.stat().st_size),
+        }
+        (target.parent / "meta.json").write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
+def write_snapshot(
+    xml_text: str,
+    doc_name: str = "文档",
+    backup_root: Path | None = None,
+    source_path: str | None = None,
+) -> Path:
     root_dir = backup_root or backups_dir()
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     folder = root_dir / stamp
@@ -116,11 +145,11 @@ def write_snapshot(xml_text: str, doc_name: str = "文档", backup_root: Path | 
         data = flat_opc_to_docx_bytes(xml_text)
         target = folder / f"{stem}_内存快照.docx"
         target.write_bytes(data)
-        return target
     except Exception:
         target = folder / f"{stem}_内存快照.xml"
         target.write_text(xml_text, encoding="utf-8")
-        return target
+    _write_snapshot_meta(target, doc_name=doc_name, source_path=source_path)
+    return target
 
 
 def export_snapshot_xml(doc_key: str, timeout: float = 60.0) -> str:
@@ -170,6 +199,12 @@ def save_snapshot(
     doc_name: str = "文档",
     backup_root: Path | None = None,
     timeout: float = 60.0,
+    source_path: str | None = None,
 ) -> Path:
     xml_text = export_snapshot_xml(doc_key, timeout=timeout)
-    return write_snapshot(xml_text, doc_name=doc_name, backup_root=backup_root)
+    return write_snapshot(
+        xml_text,
+        doc_name=doc_name,
+        backup_root=backup_root,
+        source_path=source_path,
+    )
