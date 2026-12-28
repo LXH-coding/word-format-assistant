@@ -138,14 +138,28 @@ export function formatRoleSummary(spec: SpecRecord): string {
   const afterLine = spec.space_after_lines;
   const beforePt = spec.space_before_pt;
   const afterPt = spec.space_after_pt;
-  if (beforeLine !== undefined || afterLine !== undefined) {
-    const before = beforeLine !== undefined ? `${formatNumber(asNumber(beforeLine))}行` : '';
-    const after = afterLine !== undefined ? `${formatNumber(asNumber(afterLine))}行` : '';
-    tokens.push(`段前${before || formatNumber(asNumber(beforePt)) + '磅'} 段后${after || formatNumber(asNumber(afterPt)) + '磅'}`);
-  } else if (beforePt !== undefined || afterPt !== undefined) {
-    const before = beforePt !== undefined ? `${formatNumber(asNumber(beforePt))}磅` : '';
-    const after = afterPt !== undefined ? `${formatNumber(asNumber(afterPt))}磅` : '';
-    tokens.push(`段前${before} 段后${after}`.trim());
+  if (
+    beforeLine !== undefined ||
+    beforePt !== undefined ||
+    afterLine !== undefined ||
+    afterPt !== undefined
+  ) {
+    const before =
+      beforeLine !== undefined
+        ? `${formatNumber(asNumber(beforeLine))}行`
+        : beforePt !== undefined
+          ? `${formatNumber(asNumber(beforePt))}磅`
+          : '';
+    const after =
+      afterLine !== undefined
+        ? `${formatNumber(asNumber(afterLine))}行`
+        : afterPt !== undefined
+          ? `${formatNumber(asNumber(afterPt))}磅`
+          : '';
+    const spacing = [before ? `段前${before}` : '', after ? `段后${after}` : '']
+      .filter(Boolean)
+      .join(' ');
+    if (spacing) tokens.push(spacing);
   }
   if (spec.outline_level !== undefined) {
     const level = asNumber(spec.outline_level);

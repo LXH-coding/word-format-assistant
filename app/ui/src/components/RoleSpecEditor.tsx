@@ -6,6 +6,7 @@ import {
   COMMON_EN_FONTS,
   asNumber,
   firstFontCn,
+  formatNumber,
   isRecord,
   roleSpecFieldErrors,
 } from '../formatSummary';
@@ -169,7 +170,15 @@ export default function RoleSpecEditor({
               type="checkbox"
               checked={applyStyle}
               disabled={disabled}
-              onChange={(event) => update('apply_style', event.target.checked)}
+              onChange={(event) => {
+                if (event.target.checked) {
+                  update('apply_style', true);
+                } else {
+                  const next = setKey(spec, 'apply_style', false);
+                  delete next.style_name;
+                  onChange(next);
+                }
+              }}
               className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 accent-blue-600"
             />
             <span>
@@ -414,9 +423,22 @@ export default function RoleSpecEditor({
         <FieldRow
           label="段前 (磅)"
           keep={keep('space_before_pt')}
-          onKeepChange={keepChange('space_before_pt', 0)}
+          onKeepChange={(isKeep) => {
+            if (isKeep) {
+              update('space_before_pt', undefined);
+            } else {
+              const next = setKey(spec, 'space_before_pt', 0);
+              delete next.space_before_lines;
+              onChange(next);
+            }
+          }}
           disabled={disabled}
           error={errors.space_before_pt}
+          hint={
+            spec.space_before_lines !== undefined
+              ? `当前识别为行单位段距（段前 ${formatNumber(asNumber(spec.space_before_lines))} 行），直接输入磅数将替换为磅值段距`
+              : undefined
+          }
         >
           <NumberInput
             ariaLabel="段前磅数"
@@ -424,15 +446,32 @@ export default function RoleSpecEditor({
             min={0}
             step={0.5}
             value={spec.space_before_pt}
-            onChange={(value) => update('space_before_pt', value)}
+            onChange={(value) => {
+              const next = setKey(spec, 'space_before_pt', value);
+              delete next.space_before_lines;
+              onChange(next);
+            }}
           />
         </FieldRow>
         <FieldRow
           label="段后 (磅)"
           keep={keep('space_after_pt')}
-          onKeepChange={keepChange('space_after_pt', 0)}
+          onKeepChange={(isKeep) => {
+            if (isKeep) {
+              update('space_after_pt', undefined);
+            } else {
+              const next = setKey(spec, 'space_after_pt', 0);
+              delete next.space_after_lines;
+              onChange(next);
+            }
+          }}
           disabled={disabled}
           error={errors.space_after_pt}
+          hint={
+            spec.space_after_lines !== undefined
+              ? `当前识别为行单位段距（段后 ${formatNumber(asNumber(spec.space_after_lines))} 行），直接输入磅数将替换为磅值段距`
+              : undefined
+          }
         >
           <NumberInput
             ariaLabel="段后磅数"
@@ -440,7 +479,11 @@ export default function RoleSpecEditor({
             min={0}
             step={0.5}
             value={spec.space_after_pt}
-            onChange={(value) => update('space_after_pt', value)}
+            onChange={(value) => {
+              const next = setKey(spec, 'space_after_pt', value);
+              delete next.space_after_lines;
+              onChange(next);
+            }}
           />
         </FieldRow>
         <FieldRow

@@ -368,4 +368,30 @@ def test_rebase_extraction_switches_default_roles_and_keeps_style_specs(tmp_path
     assert rebased["preset_draft"]["roles"]["body"]["size_pt"] == original_specs["Normal"]["size_pt"]
     assert body_candidate["usage_count"] == 3
     assert rebased["preset_draft"]["table"] == base["table"]
+    assert rebased["preset_draft"]["header"] == base["header"]
+    assert rebased["preset_draft"]["page_number"] == base["page_number"]
     assert rebased["preset_draft"]["extends"] is None
+
+
+def test_rebase_extraction_keeps_new_base_header_and_page_number_when_template_has_none(
+    tmp_path: Path,
+) -> None:
+    from docx import Document
+
+    from app.rules.extract import rebase_extraction
+    from app.rules.spec import load_preset
+
+    doc = Document()
+    doc.add_paragraph("只有正文段落。")
+    tpl = tmp_path / "no_header_footer.docx"
+    doc.save(str(tpl))
+
+    ext = extract_template(tpl)
+    assert "header" not in ext["preset_draft"]
+    assert "page_number" not in ext["preset_draft"]
+
+    rebased = rebase_extraction(ext, "thesis_general")
+    thesis = load_preset("thesis_general")
+    assert rebased["preset_draft"]["header"] == thesis["header"]
+    assert "text" not in rebased["preset_draft"]["header"]
+    assert rebased["preset_draft"]["page_number"] == thesis["page_number"]

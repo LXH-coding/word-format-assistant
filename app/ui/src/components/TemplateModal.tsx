@@ -11,6 +11,14 @@ import {
   roleSpecFieldErrors,
 } from '../formatSummary';
 import { cloneJson } from '../utils';
+import {
+  assembleTemplateRoles,
+  computeEditedKeys,
+  mergePageHeaderState,
+  mergeRoleSpec,
+  rebaseRoleCards,
+  type RoleCardDraftState,
+} from '../templateDraft';
 import { IconFileText, IconX, Spinner } from '../icons';
 import RoleSpecEditor from './RoleSpecEditor';
 import StylePreview from './StylePreview';
@@ -25,16 +33,12 @@ const PAGE_MARGIN_FIELDS: { key: string; label: string }[] = [
   { key: 'footer_mm', label: '页脚距边界' },
 ];
 
-interface RoleCardState {
-  sourceId: string | null;
-  spec: Record<string, unknown>;
-  applyStyle: boolean;
-  touched: boolean;
-}
+type RoleCardState = RoleCardDraftState;
 
 type ConfirmState =
   | { kind: 'close' }
   | { kind: 'load_template'; path: string }
+  | { kind: 'assign_role'; styleId: string; role: string; title: string; message: string }
   | null;
 
 interface TemplateState {
@@ -43,9 +47,13 @@ interface TemplateState {
   defaultRoles: Record<string, Record<string, unknown>>;
   name: string;
   page: Record<string, unknown>;
+  pageEditedKeys: string[];
   headerSpec: Record<string, unknown>;
+  headerEditedKeys: string[];
   pageNumberEnabled: boolean;
   pageNumberSpec: Record<string, unknown>;
+  pageNumberEditedKeys: string[];
+  pageNumberEnabledEdited: boolean;
   roleOrder: string[];
   roleStates: Record<string, RoleCardState>;
   addRoleValue: string;
@@ -114,9 +122,15 @@ function buildInitialState(extraction: Extraction, presets: PresetItem[], forced
     const sourceId = sourceByRole[role] || null;
     roleStates[role] = {
       sourceId,
-      spec: cloneJson(sourceId ? specs[sourceId] || {} : defaultRoles[role] || {}),
+      spec: mergeRoleSpec(
+        defaultRoles[role] || {},
+        sourceId ? specs[sourceId] || {} : {},
+        {},
+        [],
+      ),
       applyStyle: false,
       touched: false,
+      editedKeys: [],
     };
   }
   const draft = extraction.preset_draft || {};
@@ -136,9 +150,13 @@ function buildInitialState(extraction: Extraction, presets: PresetItem[], forced
     defaultRoles: cloneJson(defaultRoles),
     name: rawName,
     page,
+    pageEditedKeys: [],
     headerSpec,
+    headerEditedKeys: [],
     pageNumberEnabled: hasPageNumber,
     pageNumberSpec,
+    pageNumberEditedKeys: [],
+    pageNumberEnabledEdited: false,
     roleOrder,
     roleStates,
     addRoleValue: '',
@@ -259,22 +277,40 @@ export default function TemplateModal({
       if (!mountedRef.current) return;
       const nextExtraction = res.extraction;
       const nextDefaults = (nextExtraction.default_roles || {}) as Record<string, Record<string, unknown>>;
+      const nextSpecs = nextExtraction.role_specs_by_style || {};
+      const nextDraft = (nextExtraction.preset_draft || {}) as Record<string, unknown>;
       const baseName = presets.find((item) => item.id === baseId)?.name || baseId;
       setState((prev) => {
-        const roleStates = { ...prev.roleStates };
-        for (const [role, card] of Object.entries(roleStates)) {
-          if (card.sourceId === null && !card.touched) {
-            roleStates[role] = { ...card, spec: cloneJson(nextDefaults[role] || {}) };
-          }
-        }
+        const roleStates = rebaseRoleCards(prev.roleStates, nextDefaults, nextSpecs);
+        const pageHeader = mergePageHeaderState(nextDraft, {
+          page: prev.page,
+          pageEditedKeys: prev.pageEditedKeys,
+          headerSpec: prev.headerSpec,
+          headerEditedKeys: prev.headerEditedKeys,
+          pageNumberEnabled: prev.pageNumberEnabled,
+          pageNumberSpec: prev.pageNumberSpec,
+          pageNumberEditedKeys: prev.pageNumberEditedKeys,
+          pageNumberEnabledEdited: prev.pageNumberEnabledEdited,
+        });
+        const hasManualEdits =
+          Object.values(prev.roleStates).some(
+            (card) => card.editedKeys.length > 0 || card.touched,
+          ) ||
+          prev.pageEditedKeys.length > 0 ||
+          prev.headerEditedKeys.length > 0 ||
+          prev.pageNumberEditedKeys.length > 0 ||
+          prev.pageNumberEnabledEdited;
         return {
           ...prev,
           workExtraction: nextExtraction,
           defaultRoles: cloneJson(nextDefaults),
           basePresetId: baseId,
           roleStates,
+          ...pageHeader,
           dirty: true,
-          baseNotice: `未覆盖项已改为沿用「${baseName}」`,
+          baseNotice: `未覆盖角色格式与未手动修改的页面/页眉/页码项已改为沿用「${baseName}」${
+            hasManualEdits ? '，手动微调项已保留' : ''
+          }`,
           localBusy: '',
         };
       });
@@ -355,17 +391,19 @@ export default function TemplateModal({
       role.value !== 'reference_continuation' &&
       !state.roleOrder.includes(role.value),
   );
-  const pageNumberDetected = Boolean(
-    state.workExtraction.template_fields?.page_number ||
-      isRecord(state.workExtraction.preset_draft?.page_number),
-  );
+  const pageNumberDetected = state.workExtraction.template_fields
+    ? Boolean(state.workExtraction.template_fields.page_number)
+    : isRecord(state.workExtraction.preset_draft?.page_number);
 
   const setPageField = (key: string, value: unknown) => {
     setState((prev) => {
       const page = { ...prev.page };
       if (value === undefined) delete page[key];
       else page[key] = value;
-      return { ...prev, page, dirty: true };
+      const pageEditedKeys = prev.pageEditedKeys.includes(key)
+        ? prev.pageEditedKeys
+        : [...prev.pageEditedKeys, key];
+      return { ...prev, page, pageEditedKeys, dirty: true };
     });
   };
   const setHeaderField = (key: string, value: unknown, defaultVal?: unknown) => {
@@ -373,7 +411,10 @@ export default function TemplateModal({
       const headerSpec = { ...prev.headerSpec };
       if (value === undefined) delete headerSpec[key];
       else headerSpec[key] = value === '__enable__' ? defaultVal : value;
-      return { ...prev, headerSpec, dirty: true };
+      const headerEditedKeys = prev.headerEditedKeys.includes(key)
+        ? prev.headerEditedKeys
+        : [...prev.headerEditedKeys, key];
+      return { ...prev, headerSpec, headerEditedKeys, dirty: true };
     });
   };
   const setPageNumberField = (key: string, value: unknown) => {
@@ -381,7 +422,10 @@ export default function TemplateModal({
       const pageNumberSpec = { ...prev.pageNumberSpec };
       if (value === undefined) delete pageNumberSpec[key];
       else pageNumberSpec[key] = value;
-      return { ...prev, pageNumberSpec, dirty: true };
+      const pageNumberEditedKeys = prev.pageNumberEditedKeys.includes(key)
+        ? prev.pageNumberEditedKeys
+        : [...prev.pageNumberEditedKeys, key];
+      return { ...prev, pageNumberSpec, pageNumberEditedKeys, dirty: true };
     });
   };
 
@@ -401,16 +445,17 @@ export default function TemplateModal({
   const handleSourceChange = (role: string, styleId: string) => {
     setState((prev) => {
       const sourceId = styleId || null;
-      const spec = cloneJson(
-        sourceId
-          ? prev.workExtraction.role_specs_by_style?.[sourceId] || {}
-          : prev.defaultRoles[role] || {},
+      const spec = mergeRoleSpec(
+        prev.defaultRoles[role] || {},
+        sourceId ? prev.workExtraction.role_specs_by_style?.[sourceId] || {} : {},
+        {},
+        [],
       );
       return {
         ...prev,
         roleStates: {
           ...prev.roleStates,
-          [role]: { sourceId, spec, applyStyle: false, touched: false },
+          [role]: { sourceId, spec, applyStyle: false, touched: false, editedKeys: [] },
         },
         dirty: true,
         advancedNotice: '',
@@ -418,59 +463,115 @@ export default function TemplateModal({
     });
   };
 
-  const handleAssignStyleToRole = (styleId: string, role: string) => {
+  const executeAssignStyleToRole = (styleId: string, role: string) => {
     setState((prev) => {
       const nextStates = { ...prev.roleStates };
       const nextOrder = [...prev.roleOrder];
+      const styleSpec = prev.workExtraction.role_specs_by_style?.[styleId] || {};
       const styleName =
         prev.workExtraction.style_candidates.find((item) => item.style_id === styleId)?.name || styleId;
+      const previousSource = role ? nextStates[role]?.sourceId || null : null;
+      const previousSourceName =
+        previousSource && previousSource !== styleId
+          ? prev.workExtraction.style_candidates.find((item) => item.style_id === previousSource)?.name ||
+            previousSource
+          : '';
+      const unboundRoles: string[] = [];
+      for (const [otherRole, card] of Object.entries(nextStates)) {
+        if (otherRole !== role && card.sourceId === styleId) {
+          nextStates[otherRole] = {
+            sourceId: null,
+            spec: mergeRoleSpec(prev.defaultRoles[otherRole] || {}, {}, {}, []),
+            applyStyle: false,
+            touched: false,
+            editedKeys: [],
+          };
+          unboundRoles.push(otherRole);
+        }
+      }
       let advancedNotice = '';
       if (role) {
-        for (const [otherRole, card] of Object.entries(nextStates)) {
-          if (otherRole !== role && card.sourceId === styleId) {
-            nextStates[otherRole] = {
-              sourceId: null,
-              spec: cloneJson(prev.defaultRoles[otherRole] || {}),
-              applyStyle: false,
-              touched: false,
-            };
-          }
-        }
-        const existing = nextStates[role];
-        const previousSource = existing?.sourceId || null;
-        if (previousSource && previousSource !== styleId) {
-          const previousName =
-            prev.workExtraction.style_candidates.find((item) => item.style_id === previousSource)?.name ||
-            previousSource;
-          advancedNotice = `将替换角色「${labelOf(role)}」的格式来源「${previousName}」为「${styleName}」，并同步更新角色卡片`;
-        }
         if (!nextOrder.includes(role)) nextOrder.push(role);
         nextStates[role] = {
           sourceId: styleId,
-          spec: cloneJson(prev.workExtraction.role_specs_by_style?.[styleId] || {}),
+          spec: mergeRoleSpec(prev.defaultRoles[role] || {}, styleSpec, {}, []),
           applyStyle: false,
           touched: false,
+          editedKeys: [],
         };
-      } else {
-        for (const [otherRole, card] of Object.entries(nextStates)) {
-          if (card.sourceId === styleId) {
-            nextStates[otherRole] = {
-              sourceId: null,
-              spec: cloneJson(prev.defaultRoles[otherRole] || {}),
-              applyStyle: false,
-              touched: false,
-            };
-          }
+        let notice = `已将角色「${labelOf(role)}」的格式来源改为「${styleName}」`;
+        if (previousSource && previousSource !== styleId) {
+          notice += `（原来源「${previousSourceName}」已替换）`;
         }
+        if (unboundRoles.length > 0) {
+          notice += `；角色「${labelOf(unboundRoles[0])}」已改回未覆盖（沿用基础预设）`;
+        }
+        advancedNotice = notice;
+      } else {
+        advancedNotice =
+          unboundRoles.length > 0
+            ? `已取消样式「${styleName}」作为角色「${labelOf(unboundRoles[0])}」的来源，该角色已改回未覆盖（沿用基础预设）`
+            : `已取消样式「${styleName}」的角色来源绑定`;
       }
       return {
         ...prev,
         roleOrder: nextOrder,
         roleStates: nextStates,
         advancedNotice,
+        confirm: null,
         dirty: true,
       };
     });
+  };
+
+  const requestAssignStyleToRole = (styleId: string, role: string) => {
+    if (working) return;
+    if (!role) {
+      executeAssignStyleToRole(styleId, '');
+      return;
+    }
+    const targetCard = state.roleStates[role];
+    const previousSource = targetCard?.sourceId || null;
+    const ownerRole =
+      state.roleOrder.find(
+        (otherRole) =>
+          otherRole !== role && state.roleStates[otherRole]?.sourceId === styleId,
+      ) || '';
+    if (previousSource === styleId && !ownerRole) return;
+    if (!previousSource && !ownerRole) {
+      executeAssignStyleToRole(styleId, role);
+      return;
+    }
+    const styleName =
+      state.workExtraction.style_candidates.find((item) => item.style_id === styleId)?.name || styleId;
+    const previousName =
+      previousSource && previousSource !== styleId
+        ? state.workExtraction.style_candidates.find((item) => item.style_id === previousSource)?.name ||
+          previousSource
+        : '';
+    const targetLabel = labelOf(role);
+    let message: string;
+    if (ownerRole && previousName) {
+      message = `样式「${styleName}」当前是角色「${labelOf(ownerRole)}」的来源；确认后角色「${labelOf(
+        ownerRole,
+      )}」将改回未覆盖（沿用基础预设），角色「${targetLabel}」的来源将改为「${styleName}」，角色「${targetLabel}」原来源「${previousName}」将被替换。`;
+    } else if (ownerRole) {
+      message = `样式「${styleName}」当前是角色「${labelOf(ownerRole)}」的来源；确认后角色「${labelOf(
+        ownerRole,
+      )}」将改回未覆盖（沿用基础预设），角色「${targetLabel}」的来源将改为「${styleName}」。`;
+    } else {
+      message = `角色「${targetLabel}」的格式来源将从「${previousName}」替换为「${styleName}」，并同步更新角色卡片。`;
+    }
+    setState((prev) => ({
+      ...prev,
+      confirm: {
+        kind: 'assign_role',
+        styleId,
+        role,
+        title: '确认修改格式来源',
+        message,
+      },
+    }));
   };
 
   const buildDraftAndMeta = () => {
@@ -485,27 +586,20 @@ export default function TemplateModal({
     else delete draft.page_number;
 
     const rolesOut: Record<string, unknown> = cloneJson(state.defaultRoles);
+    const assembledRoles = assembleTemplateRoles(
+      state.roleOrder,
+      state.roleStates,
+      state.defaultRoles,
+      specsByStyle,
+    );
     const styleSources: Record<string, string> = {};
     for (const role of state.roleOrder) {
       const card = state.roleStates[role];
       if (!card) continue;
-      const sourceId = card.sourceId;
-      if (sourceId) styleSources[role] = sourceId;
-      if (!sourceId && !card.touched) continue;
-      const styleSpec = sourceId ? specsByStyle[sourceId] || {} : {};
-      const spec = cloneJson(card.spec);
-      if (card.applyStyle) {
-        if (sourceId && typeof styleSpec.style_name === 'string' && styleSpec.style_name) {
-          spec.style_name = styleSpec.style_name;
-        } else if (sourceId) {
-          delete spec.style_name;
-        }
-        spec.apply_style = true;
-      } else {
-        delete spec.style_name;
-        spec.apply_style = false;
+      if (card.sourceId) styleSources[role] = card.sourceId;
+      if (Object.prototype.hasOwnProperty.call(assembledRoles, role)) {
+        rolesOut[role] = assembledRoles[role];
       }
-      rolesOut[role] = spec;
     }
     rolesOut.skip = isRecord(rolesOut.skip) ? rolesOut.skip : {};
     draft.roles = rolesOut;
@@ -535,6 +629,8 @@ export default function TemplateModal({
   const displayedError = error || state.localError;
   const pendingTemplatePath =
     state.confirm && state.confirm.kind === 'load_template' ? state.confirm.path : '';
+  const pendingAssign =
+    state.confirm && state.confirm.kind === 'assign_role' ? state.confirm : null;
   const outlineBadge = (spec: Record<string, unknown>) => {
     const level = asNumber(spec.outline_level);
     if (Number.isInteger(level) && level >= 1 && level <= 9) return `大纲 ${level} 级`;
@@ -828,6 +924,7 @@ export default function TemplateModal({
                       setState((prev) => ({
                         ...prev,
                         pageNumberEnabled: enabled,
+                        pageNumberEnabledEdited: true,
                         pageNumberSpec:
                           enabled && Object.keys(prev.pageNumberSpec).length === 0
                             ? { format: '{PAGE}', position: 'center' }
@@ -955,6 +1052,7 @@ export default function TemplateModal({
                               spec: cloneJson(prev.defaultRoles[role] || {}),
                               applyStyle: false,
                               touched: false,
+                              editedKeys: [],
                             },
                           },
                     }));
@@ -1080,6 +1178,11 @@ export default function TemplateModal({
                             updateRoleCard(role, (current) => ({
                               ...current,
                               spec: nextSpec,
+                              editedKeys: computeEditedKeys(
+                                current.spec,
+                                nextSpec,
+                                current.editedKeys,
+                              ),
                               touched: true,
                             }))
                           }
@@ -1143,7 +1246,7 @@ export default function TemplateModal({
                         disabled={working}
                         value={currentRole}
                         onChange={(event) =>
-                          handleAssignStyleToRole(candidate.style_id, event.target.value)
+                          requestAssignStyleToRole(candidate.style_id, event.target.value)
                         }
                         className="control-field h-7 w-[150px] shrink-0 px-2 text-[10.5px] text-slate-700 outline-none disabled:bg-slate-100"
                       >
@@ -1269,7 +1372,7 @@ export default function TemplateModal({
                     </button>
                   </div>
                 </>
-              ) : (
+              ) : state.confirm.kind === 'load_template' ? (
                 <>
                   <h3 className="text-[13px] font-semibold text-slate-900">加载新模板将替换当前未保存修改</h3>
                   <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
@@ -1293,7 +1396,31 @@ export default function TemplateModal({
                     </button>
                   </div>
                 </>
-              )}
+              ) : pendingAssign ? (
+                <>
+                  <h3 className="text-[13px] font-semibold text-slate-900">{pendingAssign.title}</h3>
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">{pendingAssign.message}</p>
+                  <div className="mt-3 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setState((prev) => ({ ...prev, confirm: null }))}
+                      className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-[11.5px] font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      继续编辑
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="template-assign-confirm"
+                      onClick={() =>
+                        executeAssignStyleToRole(pendingAssign.styleId, pendingAssign.role)
+                      }
+                      className="h-8 rounded-lg bg-blue-600 px-3 text-[11.5px] font-semibold text-white hover:bg-blue-700"
+                    >
+                      确认修改
+                    </button>
+                  </div>
+                </>
+              ) : null}
             </div>
           </div>
         )}

@@ -960,8 +960,7 @@ def rebase_extraction(extraction: dict[str, Any], base_preset_id: str) -> dict[s
         header = template_fields.get("header")
         if isinstance(header, dict) and header:
             draft["header"] = copy.deepcopy(header)
-        else:
-            draft.pop("header", None)
+        # 模板未提取到页眉格式/文字时保留新基础预设的 header。
         pn = template_fields.get("page_number")
         if isinstance(pn, dict) and pn:
             merged_pn = copy.deepcopy(draft.get("page_number") or {})
@@ -970,8 +969,7 @@ def rebase_extraction(extraction: dict[str, Any], base_preset_id: str) -> dict[s
             merged_pn.setdefault("format", "{PAGE}")
             merged_pn.update(copy.deepcopy(pn))
             draft["page_number"] = merged_pn
-        else:
-            draft.pop("page_number", None)
+        # 模板未检测到 PAGE 域时保留新基础预设的 page_number。
     else:
         if isinstance(old_draft.get("page"), dict):
             draft["page"] = {**(draft.get("page") or {}), **copy.deepcopy(old_draft["page"])}
