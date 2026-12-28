@@ -26,7 +26,7 @@ class _SHFILEOPSTRUCTW(ctypes.Structure):
         ("pFrom", ctypes.c_wchar_p),
         ("pTo", ctypes.c_wchar_p),
         ("fFlags", ctypes.c_ushort),
-        ("fAnyOperationsAborted", ctypes.c_bool),
+        ("fAnyOperationsAborted", ctypes.c_int),
         ("hNameMappings", ctypes.c_void_p),
         ("lpszProgressTitle", ctypes.c_wchar_p),
     ]
@@ -46,7 +46,7 @@ def _send_to_recycle_bin(path: Path) -> bool:
         op.pFrom = ctypes.cast(buf, ctypes.c_wchar_p)
         op.pTo = None
         op.fFlags = _FOF_FLAGS
-        op.fAnyOperationsAborted = False
+        op.fAnyOperationsAborted = 0
         op.hNameMappings = None
         op.lpszProgressTitle = None
         shell32 = ctypes.windll.shell32

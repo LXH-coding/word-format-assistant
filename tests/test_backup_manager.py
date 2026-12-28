@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import shutil
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -174,6 +176,24 @@ def test_write_snapshot_meta_and_meta_failure_does_not_break_backup(
     target2 = write_snapshot(_flat_opc(), doc_name="无元数据", backup_root=tmp_path, source_path=str(source))
     assert target2.is_file()
     assert not (target2.parent / "meta.json").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="SHFILEOPSTRUCTW 仅 Windows 布局相关")
+def test_shfileopstructw_win64_layout_and_aborted_field_reads_at_offset_36() -> None:
+    struct = backup_manager._SHFILEOPSTRUCTW
+    assert ctypes.sizeof(struct) == 56
+    assert struct.fFlags.offset == 32
+    assert struct.fAnyOperationsAborted.offset == 36
+    assert struct.hNameMappings.offset == 40
+    field_types = dict(struct._fields_)
+    assert field_types["fAnyOperationsAborted"] is ctypes.c_int
+
+    raw = ctypes.create_string_buffer(ctypes.sizeof(struct))
+    ctypes.c_int.from_buffer(raw, 36).value = 1
+    view = ctypes.cast(raw, ctypes.POINTER(struct)).contents
+    assert bool(view.fAnyOperationsAborted) is True
+    ctypes.c_int.from_buffer(raw, 36).value = 0
+    assert bool(view.fAnyOperationsAborted) is False
 
 
 def test_delete_backups_rejects_unknown_and_traversal_without_deleting(tmp_path: Path) -> None:
