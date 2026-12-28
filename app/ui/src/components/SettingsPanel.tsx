@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { callApi } from '../api';
 import logoUrl from '../assets/logo.png';
 import type { DataDirKind, PresetItem, SettingsOverview, UpdateState } from '../types';
+import { formatBytes } from '../utils';
 import { IconImport, IconRefresh, IconX, Spinner } from '../icons';
 
 type UpdateBusyAction = '' | 'check' | 'install' | 'exit' | 'dismiss';
@@ -12,11 +13,15 @@ interface SettingsPanelProps {
   onUpdateStateChange: (next: UpdateState) => void;
   presets: PresetItem[];
   presetId: string;
-  onSelectPreset: (id: string) => void;
+  onSelectPreset: (id: string, notice?: string) => void;
   onPresetsChange: (presets: PresetItem[]) => void;
   onTop: boolean;
   onChangeOnTop: (next: boolean) => Promise<void>;
   onImportTemplate: () => void;
+  onOpenPresetManager: (presetId?: string) => void;
+  onOpenBackupManager: () => void;
+  onRefreshBackups?: () => void;
+  overviewRefreshTick?: number;
   importBusy: boolean;
   busy: boolean;
   bootstrapVersion: string;
@@ -26,19 +31,6 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  let value = bytes;
-  let unitIndex = 0;
-  while (value >= 1024 && unitIndex < units.length - 1) {
-    value /= 1024;
-    unitIndex += 1;
-  }
-  if (unitIndex === 0) return `${Math.round(value)} B`;
-  const rounded = value >= 100 ? value.toFixed(0) : value.toFixed(1).replace(/\.0$/, '');
-  return `${rounded} ${units[unitIndex]}`;
-}
 
 function SettingSwitch({
   label,
@@ -92,6 +84,10 @@ export default function SettingsPanel({
   onTop,
   onChangeOnTop,
   onImportTemplate,
+  onOpenPresetManager,
+  onOpenBackupManager,
+  onRefreshBackups,
+  overviewRefreshTick = 0,
   importBusy,
   busy,
   bootstrapVersion,
@@ -136,6 +132,10 @@ export default function SettingsPanel({
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
+
+  useEffect(() => {
+    if (overviewRefreshTick > 0) void loadOverview();
+  }, [overviewRefreshTick, loadOverview]);
 
   useEffect(() => {
     setConfirmDeleteId(null);
@@ -205,7 +205,17 @@ export default function SettingsPanel({
         : presets.filter((preset) => preset.id !== id);
       onPresetsChange(nextPresets);
       setConfirmDeleteId(null);
-      if (id === presetId) onSelectPreset(nextPresets[0]?.id || '');
+      if (id === presetId) {
+        const fallback =
+          nextPresets.find((preset) => preset.id === 'office_common')?.id ||
+          nextPresets[0]?.id ||
+          '';
+        const fallbackName = nextPresets.find((preset) => preset.id === fallback)?.name || fallback;
+        onSelectPreset(
+          fallback,
+          fallback ? `当前预设已删除，已切换为「${fallbackName}」` : '当前预设已删除',
+        );
+      }
     } catch (error) {
       if (mountedRef.current) setSettingsError(errorMessage(error));
     } finally {
@@ -302,10 +312,10 @@ export default function SettingsPanel({
   const publisher = overview?.publisher || 'LXH';
   const customPresets = presets.filter((preset) => !preset.builtin);
   const backupSummary = overview
-    ? `备份文件：${overview.backup?.count ?? 0} 个 · ${formatBytes(overview.backup?.total_bytes ?? 0)}`
+    ? `共 ${overview.backup?.count ?? 0} 次备份 · 占用 ${formatBytes(overview.backup?.total_bytes ?? 0)}`
     : overviewLoading
-      ? '备份文件：读取中…'
-      : '备份文件：暂无数据';
+      ? '备份统计读取中…'
+      : '共 0 次备份 · 占用 0 B';
 
   const renderUpdateStatus = () => {
     const status = updateState?.status || 'idle';
@@ -511,18 +521,32 @@ export default function SettingsPanel({
                           </button>
                         )}
                         {!confirming && (
-                          <button
-                            type="button"
-                            data-testid={`preset-delete-${preset.id}`}
-                            disabled={busy || Boolean(presetBusyId)}
-                            onClick={() => {
-                              setConfirmDeleteId(preset.id);
-                              setSettingsError('');
-                            }}
-                            className="shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] text-slate-500 transition hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            删除
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy || Boolean(presetBusyId)}
+                              onClick={() => {
+                                setConfirmDeleteId(null);
+                                setSettingsError('');
+                                onOpenPresetManager(preset.id);
+                              }}
+                              className="shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              编辑
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`preset-delete-${preset.id}`}
+                              disabled={busy || Boolean(presetBusyId)}
+                              onClick={() => {
+                                setConfirmDeleteId(preset.id);
+                                setSettingsError('');
+                              }}
+                              className="shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] text-slate-500 transition hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              删除
+                            </button>
+                          </>
                         )}
                       </div>
                       {confirming && (
@@ -559,12 +583,11 @@ export default function SettingsPanel({
             <button
               type="button"
               data-testid="open-presets-dir"
-              disabled={openingDir !== null}
-              onClick={() => void handleOpenDir('presets')}
+              disabled={busy}
+              onClick={() => onOpenPresetManager()}
               className="mt-2.5 inline-flex h-8 w-full items-center justify-center rounded-lg border border-slate-200 bg-white px-2 text-[10.5px] text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {openingDir === 'presets' ? <Spinner className="mr-1 h-3 w-3" /> : null}
-              打开预设目录
+              管理预设
             </button>
           </div>
         </section>
@@ -587,7 +610,10 @@ export default function SettingsPanel({
                 aria-label="刷新备份统计"
                 title="刷新备份统计"
                 disabled={overviewLoading}
-                onClick={() => void loadOverview()}
+                onClick={() => {
+                  void loadOverview();
+                  onRefreshBackups?.();
+                }}
                 className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {overviewLoading ? (
@@ -601,12 +627,11 @@ export default function SettingsPanel({
               <button
                 type="button"
                 data-testid="open-backups-dir"
-                disabled={openingDir !== null}
-                onClick={() => void handleOpenDir('backups')}
+                disabled={busy}
+                onClick={onOpenBackupManager}
                 className="inline-flex h-8 w-full items-center justify-center rounded-lg border border-slate-200 bg-white px-2 text-[10.5px] text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {openingDir === 'backups' ? <Spinner className="mr-1 h-3 w-3" /> : null}
-                打开备份目录
+                管理备份
               </button>
               <button
                 type="button"

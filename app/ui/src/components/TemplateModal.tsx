@@ -1,44 +1,544 @@
-import type { Extraction, RoleOption } from '../types';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { callApi } from '../api';
+import type { Extraction, PresetItem, RoleOption } from '../types';
+import {
+  ALIGN_OPTIONS,
+  asNumber,
+  cmToMm,
+  formatRoleSummary,
+  isRecord,
+  mmToCm,
+  roleSpecFieldErrors,
+} from '../formatSummary';
+import { cloneJson } from '../utils';
 import { IconFileText, IconX, Spinner } from '../icons';
-import RoleSelect from './RoleSelect';
+import RoleSpecEditor from './RoleSpecEditor';
+import StylePreview from './StylePreview';
+
+const CORE_ROLES = ['title', 'heading1', 'heading2', 'heading3', 'body'];
+const PAGE_MARGIN_FIELDS: { key: string; label: string }[] = [
+  { key: 'margin_top_mm', label: '上边距' },
+  { key: 'margin_bottom_mm', label: '下边距' },
+  { key: 'margin_left_mm', label: '左边距' },
+  { key: 'margin_right_mm', label: '右边距' },
+  { key: 'header_mm', label: '页眉距边界' },
+  { key: 'footer_mm', label: '页脚距边界' },
+];
+
+interface RoleCardState {
+  sourceId: string | null;
+  spec: Record<string, unknown>;
+  applyStyle: boolean;
+  touched: boolean;
+}
+
+type ConfirmState =
+  | { kind: 'close' }
+  | { kind: 'load_template'; path: string }
+  | null;
+
+interface TemplateState {
+  workExtraction: Extraction;
+  basePresetId: string;
+  defaultRoles: Record<string, Record<string, unknown>>;
+  name: string;
+  page: Record<string, unknown>;
+  headerSpec: Record<string, unknown>;
+  pageNumberEnabled: boolean;
+  pageNumberSpec: Record<string, unknown>;
+  roleOrder: string[];
+  roleStates: Record<string, RoleCardState>;
+  addRoleValue: string;
+  dirty: boolean;
+  advancedNotice: string;
+  baseNotice: string;
+  confirm: ConfirmState;
+  localError: string;
+  localBusy: string;
+}
 
 interface TemplateModalProps {
   extraction: Extraction;
-  mapping: Record<string, string>;
-  templateName: string;
+  presets: PresetItem[];
   roles: RoleOption[];
-  sourceName: string;
   busy: boolean;
   error: string;
-  onNameChange: (value: string) => void;
-  onMappingChange: (mapping: Record<string, string>) => void;
-  onSave: () => void;
+  closeRequestTick: number;
+  onLoadTemplate: (path: string) => Promise<Extraction>;
+  onSave: (draft: Record<string, unknown>, sourceMeta: Record<string, unknown>) => Promise<void>;
   onClose: () => void;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function baseName(path: string): string {
+  const parts = path.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
+
+function pickDefaultBase(presets: PresetItem[], forced?: string): string {
+  if (forced && presets.some((item) => item.id === forced)) return forced;
+  if (presets.some((item) => item.id === 'office_common')) return 'office_common';
+  return presets.find((item) => item.builtin)?.id || presets[0]?.id || '';
+}
+
+function buildInitialState(extraction: Extraction, presets: PresetItem[], forcedBase?: string): TemplateState {
+  const candidates = extraction.style_candidates || [];
+  const specs = extraction.role_specs_by_style || {};
+  const defaultRoles = (extraction.default_roles || {}) as Record<string, Record<string, unknown>>;
+  const best: Record<string, { usage: number; index: number; styleId: string }> = {};
+  candidates.forEach((candidate, index) => {
+    const role = candidate.suggested_role;
+    if (!role || role === 'skip') return;
+    const usage = Number(candidate.usage_count || 0);
+    const current = best[role];
+    if (!current || usage > current.usage) {
+      best[role] = { usage, index, styleId: candidate.style_id };
+    }
+  });
+  const sourceByRole: Record<string, string> = {};
+  for (const [role, value] of Object.entries(best)) sourceByRole[role] = value.styleId;
+
+  const roleOrder: string[] = [];
+  for (const role of CORE_ROLES) roleOrder.push(role);
+  for (const candidate of candidates) {
+    const role = candidate.suggested_role;
+    if (role && role !== 'skip' && role !== 'reference_continuation' && !roleOrder.includes(role)) {
+      roleOrder.push(role);
+    }
+  }
+  const roleStates: Record<string, RoleCardState> = {};
+  for (const role of roleOrder) {
+    const sourceId = sourceByRole[role] || null;
+    roleStates[role] = {
+      sourceId,
+      spec: cloneJson(sourceId ? specs[sourceId] || {} : defaultRoles[role] || {}),
+      applyStyle: false,
+      touched: false,
+    };
+  }
+  const draft = extraction.preset_draft || {};
+  const page = isRecord(draft.page) ? cloneJson(draft.page) : {};
+  const headerSpec = isRecord(draft.header) ? cloneJson(draft.header) : {};
+  const hasPageNumber = isRecord(draft.page_number);
+  const pageNumberSpec = hasPageNumber
+    ? cloneJson(draft.page_number as Record<string, unknown>)
+    : { format: '{PAGE}', position: 'center' };
+  const rawName =
+    typeof draft.name === 'string' && draft.name.trim()
+      ? draft.name
+      : `${baseName(extraction.source_file).replace(/\.docx$/i, '')} 提取预设`;
+  return {
+    workExtraction: extraction,
+    basePresetId: pickDefaultBase(presets, forcedBase),
+    defaultRoles: cloneJson(defaultRoles),
+    name: rawName,
+    page,
+    headerSpec,
+    pageNumberEnabled: hasPageNumber,
+    pageNumberSpec,
+    roleOrder,
+    roleStates,
+    addRoleValue: '',
+    dirty: false,
+    advancedNotice: '',
+    baseNotice: '',
+    confirm: null,
+    localError: '',
+    localBusy: '',
+  };
 }
 
 export default function TemplateModal({
   extraction,
-  mapping,
-  templateName,
+  presets,
   roles,
-  sourceName,
   busy,
   error,
-  onNameChange,
-  onMappingChange,
+  closeRequestTick,
+  onLoadTemplate,
   onSave,
   onClose,
 }: TemplateModalProps) {
-  const candidates = extraction.style_candidates ?? [];
-  const extracted = extraction.extracted ?? [];
-  const missing = extraction.missing ?? [];
+  const [state, setState] = useState<TemplateState>(() => buildInitialState(extraction, presets));
+  const mountedRef = useRef(true);
+  const working = busy || Boolean(state.localBusy);
 
-  const resetMapping = () => {
-    const next: Record<string, string> = {};
-    for (const candidate of candidates) {
-      next[candidate.style_id] = candidate.suggested_role || '';
+  const roleLabels = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const role of roles) map[role.value] = role.label;
+    return map;
+  }, [roles]);
+  const labelOf = (role: string) => roleLabels[role] || role;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setState(buildInitialState(extraction, presets));
+    // 仅在 App 换入新提取结果时重置表单。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [extraction]);
+
+  const requestClose = () => {
+    if (working) return;
+    if (state.dirty) {
+      setState((prev) => ({ ...prev, confirm: { kind: 'close' } }));
+    } else {
+      onClose();
     }
-    onMappingChange(next);
+  };
+
+  useEffect(() => {
+    if (closeRequestTick === 0) return;
+    if (working) return;
+    if (state.confirm) {
+      setState((prev) => ({ ...prev, confirm: null }));
+      return;
+    }
+    if (state.dirty) {
+      setState((prev) => ({ ...prev, confirm: { kind: 'close' } }));
+    } else {
+      onClose();
+    }
+    // 仅在 App 发出 Esc 关闭请求时处理，使用当次渲染最新状态。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [closeRequestTick]);
+
+  const loadNewTemplate = async (path: string) => {
+    setState((prev) => ({ ...prev, localBusy: 'extract', confirm: null, localError: '' }));
+    try {
+      const nextExtraction = await onLoadTemplate(path);
+      if (!mountedRef.current) return;
+      const forcedBase = pickDefaultBase(presets, 'office_common');
+      setState(buildInitialState(nextExtraction, presets, forcedBase));
+    } catch (err) {
+      if (mountedRef.current) {
+        setState((prev) => ({ ...prev, localBusy: '', localError: errorMessage(err) }));
+      }
+    }
+  };
+
+  const handleReselect = async () => {
+    if (working) return;
+    setState((prev) => ({ ...prev, localBusy: 'pick', localError: '' }));
+    try {
+      const picked = await callApi('pick_template');
+      if (!mountedRef.current) return;
+      if (!picked.path) {
+        setState((prev) => ({ ...prev, localBusy: '' }));
+        return;
+      }
+      if (state.dirty) {
+        setState((prev) => ({
+          ...prev,
+          localBusy: '',
+          confirm: { kind: 'load_template', path: picked.path as string },
+        }));
+      } else {
+        await loadNewTemplate(picked.path);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setState((prev) => ({ ...prev, localBusy: '', localError: errorMessage(err) }));
+      }
+    }
+  };
+
+  const handleBaseChange = async (baseId: string) => {
+    if (!baseId || working || baseId === state.basePresetId) return;
+    setState((prev) => ({ ...prev, localBusy: 'rebase', localError: '', baseNotice: '' }));
+    try {
+      const res = await callApi('rebase_extraction', state.workExtraction, baseId);
+      if (!mountedRef.current) return;
+      const nextExtraction = res.extraction;
+      const nextDefaults = (nextExtraction.default_roles || {}) as Record<string, Record<string, unknown>>;
+      const baseName = presets.find((item) => item.id === baseId)?.name || baseId;
+      setState((prev) => {
+        const roleStates = { ...prev.roleStates };
+        for (const [role, card] of Object.entries(roleStates)) {
+          if (card.sourceId === null && !card.touched) {
+            roleStates[role] = { ...card, spec: cloneJson(nextDefaults[role] || {}) };
+          }
+        }
+        return {
+          ...prev,
+          workExtraction: nextExtraction,
+          defaultRoles: cloneJson(nextDefaults),
+          basePresetId: baseId,
+          roleStates,
+          dirty: true,
+          baseNotice: `未覆盖项已改为沿用「${baseName}」`,
+          localBusy: '',
+        };
+      });
+    } catch (err) {
+      if (mountedRef.current) {
+        setState((prev) => ({ ...prev, localBusy: '', localError: errorMessage(err) }));
+      }
+    }
+  };
+
+  const candidates = state.workExtraction.style_candidates || [];
+  const specsByStyle = state.workExtraction.role_specs_by_style || {};
+  const roleErrors = Object.values(state.roleStates).some(
+    (card) => Object.keys(roleSpecFieldErrors(card.spec)).length > 0,
+  );
+  const nameError =
+    !state.name.trim()
+      ? '请填写预设名称'
+      : Array.from(state.name.trim()).length > 80
+        ? '预设名称最长 80 字'
+        : '';
+  const pageErrors: Record<string, string> = {};
+  if (state.page.paper !== undefined && !['A4', 'A3', 'Letter'].includes(String(state.page.paper))) {
+    pageErrors.paper = '纸张无效';
+  }
+  for (const { key } of PAGE_MARGIN_FIELDS) {
+    if (!(key in state.page) || state.page[key] === undefined) continue;
+    const value = state.page[key];
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+      pageErrors[key] = '必须是不小于 0 的数字';
+    }
+  }
+  const headerErrors: Record<string, string> = {};
+  if ('text' in state.headerSpec && typeof state.headerSpec.text !== 'string') {
+    headerErrors.text = '页眉文字必须是字符串';
+  }
+  for (const key of ['font_cn', 'font_en']) {
+    if (key in state.headerSpec && (typeof state.headerSpec[key] !== 'string' || !String(state.headerSpec[key]).trim())) {
+      headerErrors[key] = '必须是非空字符串';
+    }
+  }
+  if ('size_pt' in state.headerSpec) {
+    const v = state.headerSpec.size_pt;
+    if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) headerErrors.size_pt = '必须大于 0';
+  }
+  if ('bold' in state.headerSpec && typeof state.headerSpec.bold !== 'boolean') {
+    headerErrors.bold = '必须是布尔值';
+  }
+  if ('align' in state.headerSpec && !['left', 'center', 'right', 'justify'].includes(String(state.headerSpec.align))) {
+    headerErrors.align = '对齐方式无效';
+  }
+  const pageNumberErrors: Record<string, string> = {};
+  if (state.pageNumberEnabled) {
+    if ('position' in state.pageNumberSpec && !['left', 'center', 'right', 'outside'].includes(String(state.pageNumberSpec.position))) {
+      pageNumberErrors.position = '位置无效';
+    }
+    if ('font_en' in state.pageNumberSpec && typeof state.pageNumberSpec.font_en !== 'string') {
+      pageNumberErrors.font_en = '必须是字符串';
+    }
+    if ('size_pt' in state.pageNumberSpec) {
+      const v = state.pageNumberSpec.size_pt;
+      if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) pageNumberErrors.size_pt = '必须大于 0';
+    }
+    if ('format' in state.pageNumberSpec && typeof state.pageNumberSpec.format !== 'string') {
+      pageNumberErrors.format = '必须是字符串';
+    }
+  }
+  const hasErrors =
+    Boolean(nameError) ||
+    roleErrors ||
+    Object.keys(pageErrors).length > 0 ||
+    Object.keys(headerErrors).length > 0 ||
+    Object.keys(pageNumberErrors).length > 0;
+  const sourceCount = state.roleOrder.filter((role) => state.roleStates[role]?.sourceId).length;
+  const availableAddRoles = roles.filter(
+    (role) =>
+      role.value !== 'skip' &&
+      role.value !== 'reference_continuation' &&
+      !state.roleOrder.includes(role.value),
+  );
+  const pageNumberDetected = Boolean(
+    state.workExtraction.template_fields?.page_number ||
+      isRecord(state.workExtraction.preset_draft?.page_number),
+  );
+
+  const setPageField = (key: string, value: unknown) => {
+    setState((prev) => {
+      const page = { ...prev.page };
+      if (value === undefined) delete page[key];
+      else page[key] = value;
+      return { ...prev, page, dirty: true };
+    });
+  };
+  const setHeaderField = (key: string, value: unknown, defaultVal?: unknown) => {
+    setState((prev) => {
+      const headerSpec = { ...prev.headerSpec };
+      if (value === undefined) delete headerSpec[key];
+      else headerSpec[key] = value === '__enable__' ? defaultVal : value;
+      return { ...prev, headerSpec, dirty: true };
+    });
+  };
+  const setPageNumberField = (key: string, value: unknown) => {
+    setState((prev) => {
+      const pageNumberSpec = { ...prev.pageNumberSpec };
+      if (value === undefined) delete pageNumberSpec[key];
+      else pageNumberSpec[key] = value;
+      return { ...prev, pageNumberSpec, dirty: true };
+    });
+  };
+
+  const updateRoleCard = (role: string, updater: (card: RoleCardState) => RoleCardState) => {
+    setState((prev) => {
+      const card = prev.roleStates[role];
+      if (!card) return prev;
+      return {
+        ...prev,
+        roleStates: { ...prev.roleStates, [role]: updater(card) },
+        dirty: true,
+        advancedNotice: '',
+      };
+    });
+  };
+
+  const handleSourceChange = (role: string, styleId: string) => {
+    setState((prev) => {
+      const sourceId = styleId || null;
+      const spec = cloneJson(
+        sourceId
+          ? prev.workExtraction.role_specs_by_style?.[sourceId] || {}
+          : prev.defaultRoles[role] || {},
+      );
+      return {
+        ...prev,
+        roleStates: {
+          ...prev.roleStates,
+          [role]: { sourceId, spec, applyStyle: false, touched: false },
+        },
+        dirty: true,
+        advancedNotice: '',
+      };
+    });
+  };
+
+  const handleAssignStyleToRole = (styleId: string, role: string) => {
+    setState((prev) => {
+      const nextStates = { ...prev.roleStates };
+      const nextOrder = [...prev.roleOrder];
+      const styleName =
+        prev.workExtraction.style_candidates.find((item) => item.style_id === styleId)?.name || styleId;
+      let advancedNotice = '';
+      if (role) {
+        for (const [otherRole, card] of Object.entries(nextStates)) {
+          if (otherRole !== role && card.sourceId === styleId) {
+            nextStates[otherRole] = {
+              sourceId: null,
+              spec: cloneJson(prev.defaultRoles[otherRole] || {}),
+              applyStyle: false,
+              touched: false,
+            };
+          }
+        }
+        const existing = nextStates[role];
+        const previousSource = existing?.sourceId || null;
+        if (previousSource && previousSource !== styleId) {
+          const previousName =
+            prev.workExtraction.style_candidates.find((item) => item.style_id === previousSource)?.name ||
+            previousSource;
+          advancedNotice = `将替换角色「${labelOf(role)}」的格式来源「${previousName}」为「${styleName}」，并同步更新角色卡片`;
+        }
+        if (!nextOrder.includes(role)) nextOrder.push(role);
+        nextStates[role] = {
+          sourceId: styleId,
+          spec: cloneJson(prev.workExtraction.role_specs_by_style?.[styleId] || {}),
+          applyStyle: false,
+          touched: false,
+        };
+      } else {
+        for (const [otherRole, card] of Object.entries(nextStates)) {
+          if (card.sourceId === styleId) {
+            nextStates[otherRole] = {
+              sourceId: null,
+              spec: cloneJson(prev.defaultRoles[otherRole] || {}),
+              applyStyle: false,
+              touched: false,
+            };
+          }
+        }
+      }
+      return {
+        ...prev,
+        roleOrder: nextOrder,
+        roleStates: nextStates,
+        advancedNotice,
+        dirty: true,
+      };
+    });
+  };
+
+  const buildDraftAndMeta = () => {
+    const draft = cloneJson(state.workExtraction.preset_draft) as Record<string, unknown>;
+    draft.name = state.name.trim();
+    draft.extends = null;
+    draft.version = 1;
+    draft.page = cloneJson(state.page);
+    if (Object.keys(state.headerSpec).length > 0) draft.header = cloneJson(state.headerSpec);
+    else delete draft.header;
+    if (state.pageNumberEnabled) draft.page_number = cloneJson(state.pageNumberSpec);
+    else delete draft.page_number;
+
+    const rolesOut: Record<string, unknown> = cloneJson(state.defaultRoles);
+    const styleSources: Record<string, string> = {};
+    for (const role of state.roleOrder) {
+      const card = state.roleStates[role];
+      if (!card) continue;
+      const sourceId = card.sourceId;
+      if (sourceId) styleSources[role] = sourceId;
+      if (!sourceId && !card.touched) continue;
+      const styleSpec = sourceId ? specsByStyle[sourceId] || {} : {};
+      const spec = cloneJson(card.spec);
+      if (card.applyStyle) {
+        if (sourceId && typeof styleSpec.style_name === 'string' && styleSpec.style_name) {
+          spec.style_name = styleSpec.style_name;
+        } else if (sourceId) {
+          delete spec.style_name;
+        }
+        spec.apply_style = true;
+      } else {
+        delete spec.style_name;
+        spec.apply_style = false;
+      }
+      rolesOut[role] = spec;
+    }
+    rolesOut.skip = isRecord(rolesOut.skip) ? rolesOut.skip : {};
+    draft.roles = rolesOut;
+    const sourceMeta = {
+      source_file_name: baseName(state.workExtraction.source_file),
+      created_from: 'template_import',
+      style_sources: styleSources,
+    };
+    return { draft, sourceMeta };
+  };
+
+  const handleSave = async () => {
+    if (working || hasErrors) return;
+    setState((prev) => ({ ...prev, localBusy: 'save', localError: '' }));
+    try {
+      const { draft, sourceMeta } = buildDraftAndMeta();
+      await onSave(draft, sourceMeta);
+    } catch (err) {
+      if (mountedRef.current) {
+        setState((prev) => ({ ...prev, localError: errorMessage(err) }));
+      }
+    } finally {
+      if (mountedRef.current) setState((prev) => ({ ...prev, localBusy: '' }));
+    }
+  };
+
+  const displayedError = error || state.localError;
+  const pendingTemplatePath =
+    state.confirm && state.confirm.kind === 'load_template' ? state.confirm.path : '';
+  const outlineBadge = (spec: Record<string, unknown>) => {
+    const level = asNumber(spec.outline_level);
+    if (Number.isInteger(level) && level >= 1 && level <= 9) return `大纲 ${level} 级`;
+    return '';
   };
 
   return (
@@ -48,182 +548,679 @@ export default function TemplateModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="template-modal-title"
-        className="flex max-h-[92vh] w-full max-w-[620px] flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_24px_64px_rgba(24,24,27,0.2)]"
+        className="relative flex h-[92vh] max-h-[92vh] w-full max-w-[900px] flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_24px_64px_rgba(24,24,27,0.22)]"
       >
         <header className="flex flex-none items-start justify-between gap-3 border-b border-slate-100 px-4 py-3">
           <div className="min-w-0">
-            <h2
-              id="template-modal-title"
-              className="text-[14px] font-semibold tracking-tight text-slate-900"
-            >
+            <h2 id="template-modal-title" className="text-[14px] font-semibold tracking-tight text-slate-900">
               导入模板为自定义预设
             </h2>
             <div
               className="mt-1 flex items-center gap-1.5 truncate text-[11px] text-slate-500"
-              title={extraction.source_file}
+              title={state.workExtraction.source_file}
             >
               <IconFileText className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-              <span className="truncate">来源：{sourceName}</span>
+              <span className="truncate">来源：{baseName(state.workExtraction.source_file)}</span>
             </div>
           </div>
           <button
             type="button"
             aria-label="关闭模板导入"
-            disabled={busy}
-            onClick={onClose}
+            disabled={working}
+            onClick={requestClose}
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"
           >
             <IconX className="h-4 w-4" />
           </button>
         </header>
 
-        <div
-          data-testid="template-body"
-          className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-[#f8f8f9] px-4 py-4"
-        >
-          <section className="surface-card space-y-4 p-3">
-            <div>
-              <label
-                htmlFor="template-name"
-                className="mb-1.5 block text-[11px] font-medium text-slate-600"
-              >
-                自定义预设名称
-              </label>
-              <input
-                id="template-name"
-                data-testid="template-name"
-                value={templateName}
-                disabled={busy}
-                onChange={(event) => onNameChange(event.target.value)}
-                placeholder="例如：本单位公文模板"
-                className="control-field h-9 w-full px-2.5 text-[12px] text-slate-800 outline-none placeholder:text-slate-400 disabled:bg-slate-50"
-              />
+        <div data-testid="template-body" className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-[#f8f8f9] px-4 py-4">
+          <section className="surface-card space-y-3 p-3">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div>
+                <label htmlFor="template-name" className="mb-1.5 block text-[10.5px] font-medium text-slate-600">
+                  自定义预设名称
+                </label>
+                <input
+                  id="template-name"
+                  data-testid="template-name"
+                  value={state.name}
+                  disabled={working}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setState((prev) => ({ ...prev, name: value, dirty: true }));
+                  }}
+                  placeholder="例如：本单位公文模板"
+                  className="control-field h-8 w-full px-2.5 text-[12px] text-slate-800 outline-none placeholder:text-slate-400 disabled:bg-slate-50"
+                />
+                {nameError && <div className="mt-1 text-[10px] text-red-600">{nameError}</div>}
+              </div>
+              <div className="flex flex-col justify-end gap-1">
+                <div className="text-[10.5px] font-medium text-slate-600">未覆盖项沿用</div>
+                <div className="flex items-center gap-2">
+                  <select
+                    aria-label="未覆盖项基础预设"
+                    data-testid="template-base-preset"
+                    disabled={working}
+                    value={state.basePresetId}
+                    onChange={(event) => void handleBaseChange(event.target.value)}
+                    className="control-field h-8 min-w-0 flex-1 px-2.5 text-[11.5px] text-slate-700 outline-none disabled:bg-slate-50"
+                  >
+                    {presets.map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {preset.name}
+                        {preset.builtin ? '' : '（自定义）'}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={working}
+                    onClick={() => void handleReselect()}
+                    className="inline-flex h-8 shrink-0 items-center rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    {state.localBusy === 'pick' || state.localBusy === 'extract' ? '选择中…' : '重新选择模板'}
+                  </button>
+                </div>
+              </div>
+            </div>
+            {state.baseNotice && (
+              <div className="rounded-lg border border-blue-200/70 bg-blue-50 px-2.5 py-1.5 text-[10.5px] text-blue-700">
+                {state.baseNotice}
+              </div>
+            )}
+            <p className="text-[10.5px] leading-relaxed text-slate-500">
+              表格样式与图片/引用规则沿用基础预设（保存后可在预设管理中修改）。
+            </p>
+          </section>
+
+          <section className="surface-card space-y-3 p-3">
+            <div className="text-[12px] font-semibold text-slate-800">页面、页眉与页码</div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div>
+                <div className="mb-1 text-[10.5px] font-medium text-slate-600">纸张</div>
+                <select
+                  aria-label="纸张大小"
+                  disabled={working}
+                  value={typeof state.page.paper === 'string' ? state.page.paper : ''}
+                  onChange={(event) => setPageField('paper', event.target.value || undefined)}
+                  className="control-field h-7 w-full px-2 text-[11px] text-slate-700 outline-none disabled:bg-slate-50"
+                >
+                  <option value="">未指定</option>
+                  <option value="A4">A4</option>
+                  <option value="A3">A3</option>
+                  <option value="Letter">Letter</option>
+                </select>
+                {pageErrors.paper && <div className="mt-1 text-[10px] text-red-600">{pageErrors.paper}</div>}
+              </div>
+              {PAGE_MARGIN_FIELDS.map(({ key, label }) => {
+                const raw = state.page[key];
+                const cm = typeof raw === 'number' ? mmToCm(raw) : Number.NaN;
+                return (
+                  <div key={key}>
+                    <div className="mb-1 text-[10.5px] font-medium text-slate-600">{label} (cm)</div>
+                    <input
+                      type="number"
+                      aria-label={`${label} cm`}
+                      disabled={working}
+                      min={0}
+                      step={0.01}
+                      value={Number.isFinite(cm) ? cm : ''}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setPageField(key, value === '' ? undefined : cmToMm(Number(value)));
+                      }}
+                      className="control-field h-7 w-full px-2 text-[11px] text-slate-700 outline-none disabled:bg-slate-50"
+                    />
+                    {pageErrors[key] && <div className="mt-1 text-[10px] text-red-600">{pageErrors[key]}</div>}
+                  </div>
+                );
+              })}
             </div>
 
-            <div>
-              <div className="mb-1.5 flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-[11px] font-medium text-slate-600">
-                  样式 → 角色映射
-                  <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10.5px] text-slate-500 tabular-nums">
-                    {candidates.length}
+            <div className="rounded-xl border border-slate-200/80 bg-white p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-semibold text-slate-700">页眉</div>
+                <span className="text-[10px] text-slate-400">勾选启用/保持原样控制</span>
+              </div>
+              {Object.keys(state.headerSpec).length === 0 && (
+                <div className="mt-1.5 text-[10px] leading-relaxed text-slate-500">
+                  模板未识别到页眉，可按需启用字段；仅启用格式时会保留原页眉文字。
+                </div>
+              )}
+              <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-medium text-slate-600">页眉文字</span>
+                    <label className="flex items-center gap-1 text-[9.5px] text-slate-500">
+                      <input
+                        type="checkbox"
+                        disabled={working}
+                        checked={'text' in state.headerSpec}
+                        onChange={(event) =>
+                          setHeaderField('text', event.target.checked ? '' : undefined)
+                        }
+                        className="h-3 w-3 rounded border-slate-300 accent-slate-500"
+                      />
+                      启用
+                    </label>
+                  </div>
+                  {'text' in state.headerSpec && (
+                    <input
+                      type="text"
+                      aria-label="页眉文字"
+                      disabled={working}
+                      value={typeof state.headerSpec.text === 'string' ? state.headerSpec.text : ''}
+                      onChange={(event) => setHeaderField('text', event.target.value)}
+                      className="control-field h-7 w-full px-2 text-[11px] text-slate-700 outline-none"
+                    />
+                  )}
+                  {headerErrors.text && <div className="mt-1 text-[10px] text-red-600">{headerErrors.text}</div>}
+                </div>
+                {(
+                  [
+                    ['font_cn', '中文字体', '宋体'],
+                    ['font_en', '西文字体', 'Times New Roman'],
+                    ['size_pt', '字号 (pt)', 14],
+                    ['align', '对齐', 'center'],
+                    ['bold', '加粗', true],
+                  ] as const
+                ).map(([key, label, defaultVal]) => {
+                  const active = key in state.headerSpec;
+                  return (
+                    <div key={key}>
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <span className="text-[10.5px] font-medium text-slate-600">{label}</span>
+                        <label className="flex items-center gap-1 text-[9.5px] text-slate-500">
+                          <input
+                            type="checkbox"
+                            disabled={working}
+                            checked={active}
+                            onChange={(event) =>
+                              setHeaderField(
+                                key,
+                                event.target.checked ? '__enable__' : undefined,
+                                defaultVal,
+                              )
+                            }
+                            className="h-3 w-3 rounded border-slate-300 accent-slate-500"
+                          />
+                          启用
+                        </label>
+                      </div>
+                      {active && key === 'bold' ? (
+                        <select
+                          aria-label="页眉加粗"
+                          disabled={working}
+                          value={state.headerSpec.bold === false ? 'false' : 'true'}
+                          onChange={(event) => setHeaderField('bold', event.target.value === 'true')}
+                          className="control-field h-7 w-full px-2 text-[11px] text-slate-700 outline-none"
+                        >
+                          <option value="true">加粗</option>
+                          <option value="false">不加粗</option>
+                        </select>
+                      ) : active && key === 'align' ? (
+                        <select
+                          aria-label="页眉对齐"
+                          disabled={working}
+                          value={typeof state.headerSpec.align === 'string' ? state.headerSpec.align : 'center'}
+                          onChange={(event) => setHeaderField('align', event.target.value)}
+                          className="control-field h-7 w-full px-2 text-[11px] text-slate-700 outline-none"
+                        >
+                          {ALIGN_OPTIONS.map((option) => (
+                            <option key={option.value} value={option.value}>
+                              {option.label}
+                            </option>
+                          ))}
+                        </select>
+                      ) : active && key === 'size_pt' ? (
+                        <input
+                          type="number"
+                          aria-label="页眉字号"
+                          disabled={working}
+                          min={0.1}
+                          step={0.5}
+                          value={asNumber(state.headerSpec.size_pt) || ''}
+                          onChange={(event) => {
+                            const raw = event.target.value;
+                            setHeaderField('size_pt', raw === '' ? Number.NaN : Number(raw));
+                          }}
+                          className="control-field h-7 w-full px-2 text-[11px] text-slate-700 outline-none"
+                        />
+                      ) : active ? (
+                        <input
+                          type="text"
+                          aria-label={label}
+                          disabled={working}
+                          value={typeof state.headerSpec[key] === 'string' ? String(state.headerSpec[key]) : ''}
+                          onChange={(event) => setHeaderField(key, event.target.value)}
+                          className="control-field h-7 w-full px-2 text-[11px] text-slate-700 outline-none"
+                        />
+                      ) : null}
+                      {headerErrors[key] && <div className="mt-1 text-[10px] text-red-600">{headerErrors[key]}</div>}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 bg-white p-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-semibold text-slate-700">页码</span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                      pageNumberDetected
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : 'bg-slate-100 text-slate-500'
+                    }`}
+                  >
+                    {pageNumberDetected ? '检测到 PAGE 域' : '未检测到 PAGE 域'}
                   </span>
+                </div>
+                <label className="flex items-center gap-1.5 text-[10.5px] font-medium text-slate-600">
+                  <input
+                    type="checkbox"
+                    disabled={working}
+                    checked={state.pageNumberEnabled}
+                    onChange={(event) => {
+                      const enabled = event.target.checked;
+                      setState((prev) => ({
+                        ...prev,
+                        pageNumberEnabled: enabled,
+                        pageNumberSpec:
+                          enabled && Object.keys(prev.pageNumberSpec).length === 0
+                            ? { format: '{PAGE}', position: 'center' }
+                            : prev.pageNumberSpec,
+                        dirty: true,
+                      }));
+                    }}
+                    className="h-3.5 w-3.5 rounded border-slate-300 accent-blue-600"
+                  />
+                  启用页码格式检查
+                </label>
+              </div>
+              {state.pageNumberEnabled && (
+                <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <div>
+                    <div className="mb-1 text-[10.5px] font-medium text-slate-600">位置</div>
+                    <select
+                      aria-label="页码位置"
+                      disabled={working}
+                      value={typeof state.pageNumberSpec.position === 'string' ? state.pageNumberSpec.position : 'center'}
+                      onChange={(event) => setPageNumberField('position', event.target.value)}
+                      className="control-field h-7 w-full px-2 text-[11px] text-slate-700 outline-none"
+                    >
+                      <option value="left">左</option>
+                      <option value="center">中</option>
+                      <option value="right">右</option>
+                      <option value="outside">外侧</option>
+                    </select>
+                    {pageNumberErrors.position && (
+                      <div className="mt-1 text-[10px] text-red-600">{pageNumberErrors.position}</div>
+                    )}
+                  </div>
+                  <div>
+                    <div className="mb-1 text-[10.5px] font-medium text-slate-600">西文字体</div>
+                    <input
+                      type="text"
+                      aria-label="页码西文字体"
+                      disabled={working}
+                      value={typeof state.pageNumberSpec.font_en === 'string' ? state.pageNumberSpec.font_en : ''}
+                      onChange={(event) => setPageNumberField('font_en', event.target.value || undefined)}
+                      className="control-field h-7 w-full px-2 text-[11px] text-slate-700 outline-none"
+                    />
+                    {pageNumberErrors.font_en && (
+                      <div className="mt-1 text-[10px] text-red-600">{pageNumberErrors.font_en}</div>
+                    )}
+                  </div>
+                  <div>
+                    <div className="mb-1 text-[10.5px] font-medium text-slate-600">字号 (pt)</div>
+                    <input
+                      type="number"
+                      aria-label="页码字号"
+                      disabled={working}
+                      min={0.1}
+                      step={0.5}
+                      value={asNumber(state.pageNumberSpec.size_pt) || ''}
+                      onChange={(event) => {
+                        const raw = event.target.value;
+                        setPageNumberField('size_pt', raw === '' ? Number.NaN : Number(raw));
+                      }}
+                      className="control-field h-7 w-full px-2 text-[11px] text-slate-700 outline-none"
+                    />
+                    {pageNumberErrors.size_pt && (
+                      <div className="mt-1 text-[10px] text-red-600">{pageNumberErrors.size_pt}</div>
+                    )}
+                  </div>
+                  <div>
+                    <div className="mb-1 text-[10.5px] font-medium text-slate-600">格式</div>
+                    <input
+                      type="text"
+                      aria-label="页码格式"
+                      disabled={working}
+                      value={typeof state.pageNumberSpec.format === 'string' ? state.pageNumberSpec.format : ''}
+                      placeholder="{PAGE}"
+                      onChange={(event) => setPageNumberField('format', event.target.value)}
+                      className="control-field h-7 w-full px-2 text-[11px] text-slate-700 outline-none"
+                    />
+                    {pageNumberErrors.format && (
+                      <div className="mt-1 text-[10px] text-red-600">{pageNumberErrors.format}</div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          <section className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <div className="text-[11.5px] font-semibold text-slate-700">
+                角色格式
+                <span className="ml-2 rounded-full bg-blue-50 px-2 py-0.5 text-[10.5px] font-medium text-blue-700">
+                  已指定格式来源 {sourceCount} 个角色 · 其余沿用基础预设
                 </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <select
+                  aria-label="添加角色"
+                  disabled={working || availableAddRoles.length === 0}
+                  value={state.addRoleValue}
+                  onChange={(event) => setState((prev) => ({ ...prev, addRoleValue: event.target.value }))}
+                  className="control-field h-7 max-w-[180px] px-2 text-[10.5px] text-slate-700 outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                >
+                  <option value="">+ 添加角色</option>
+                  {availableAddRoles.map((role) => (
+                    <option key={role.value} value={role.value}>
+                      {role.label}
+                    </option>
+                  ))}
+                </select>
                 <button
                   type="button"
-                  disabled={busy}
-                  onClick={resetMapping}
-                  className="shrink-0 text-[10.5px] font-medium text-blue-600 hover:underline disabled:opacity-50"
+                  disabled={working || !state.addRoleValue}
+                  onClick={() => {
+                    const role = state.addRoleValue;
+                    if (!role) return;
+                    setState((prev) => ({
+                      ...prev,
+                      addRoleValue: '',
+                      roleOrder: prev.roleOrder.includes(role) ? prev.roleOrder : [...prev.roleOrder, role],
+                      roleStates: prev.roleStates[role]
+                        ? prev.roleStates
+                        : {
+                            ...prev.roleStates,
+                            [role]: {
+                              sourceId: null,
+                              spec: cloneJson(prev.defaultRoles[role] || {}),
+                              applyStyle: false,
+                              touched: false,
+                            },
+                          },
+                    }));
+                  }}
+                  className="rounded-lg bg-blue-600 px-2 py-1 text-[10.5px] font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
                 >
-                  恢复建议映射
+                  添加
                 </button>
               </div>
-              <div
-                data-testid="mapping-list"
-                className="overflow-hidden rounded-xl border border-slate-200/80 bg-white"
-              >
-                {candidates.length === 0 ? (
-                  <div className="px-3 py-5 text-center text-[11px] text-slate-500">
-                    模板中未发现可映射的段落样式，将沿用基础预设参数。
-                  </div>
-                ) : (
-                  candidates.map((candidate) => (
-                    <div
-                      key={candidate.style_id}
-                      data-testid="mapping-row"
-                      className="flex items-center gap-2.5 border-b border-slate-100 px-3 py-2.5 transition last:border-b-0 hover:bg-slate-50/70"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div
-                          className="truncate text-[11.5px] font-medium text-slate-700"
-                          title={`${candidate.name} (${candidate.style_id})`}
-                        >
-                          {candidate.name}
-                        </div>
-                        <div className="mt-0.5 truncate text-[10.5px] text-slate-500">
-                          {candidate.style_id}
-                          {candidate.has_format ? '' : ' · 无显式格式'}
-                        </div>
-                      </div>
-                      <div className="w-[136px] shrink-0 sm:w-[156px]">
-                        <RoleSelect
-                          value={mapping[candidate.style_id] ?? ''}
-                          roles={roles}
-                          disabled={busy}
-                          includeSkip={false}
-                          onChange={(role) =>
-                            onMappingChange({ ...mapping, [candidate.style_id]: role })
+            </div>
+
+            <div className="columns-1 gap-3 md:columns-2">
+              {state.roleOrder.map((role) => {
+                const card = state.roleStates[role];
+                if (!card) return null;
+                const candidate = candidates.find((item) => item.style_id === card.sourceId);
+                const usage = Number(candidate?.usage_count || 0);
+                const missingFonts = card.sourceId
+                  ? state.workExtraction.missing_fonts_by_style?.[card.sourceId] || []
+                  : [];
+                const outline = outlineBadge(card.spec);
+                return (
+                  <div
+                    key={role}
+                    data-testid={`template-role-card-${role}`}
+                    className="mb-3 break-inside-avoid rounded-xl border border-slate-200/80 bg-white p-3 shadow-[0_1px_2px_rgba(24,24,27,0.03)]"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="text-[12px] font-semibold text-slate-800">{labelOf(role)}</div>
+                      {card.sourceId ? (
+                        usage === 0 ? (
+                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500">
+                            正文未使用 · 备用样式
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-700">
+                            正文 {usage} 段
+                          </span>
+                        )
+                      ) : (
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500">
+                          沿用基础预设
+                        </span>
+                      )}
+                      {outline && (
+                        <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700">
+                          {outline}
+                        </span>
+                      )}
+                      {card.spec.page_break_before === true && (
+                        <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700">
+                          段前分页
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="mt-2">
+                      <label className="mb-1 block text-[10px] font-medium text-slate-500">格式来源</label>
+                      <select
+                        aria-label={`${labelOf(role)} 格式来源`}
+                        disabled={working}
+                        value={card.sourceId || ''}
+                        onChange={(event) => handleSourceChange(role, event.target.value)}
+                        className="control-field h-7 w-full px-2 text-[11px] text-slate-700 outline-none disabled:bg-slate-50"
+                      >
+                        <option value="">未覆盖（沿用基础预设）</option>
+                        {candidates.map((item) => {
+                          const count = Number(item.usage_count || 0);
+                          const suffix = count === 0 ? ' · 备用' : `（正文 ${count} 段）`;
+                          return (
+                            <option key={item.style_id} value={item.style_id}>
+                              {item.name}
+                              {suffix}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+
+                    <label className="mt-2 flex items-start gap-2 rounded-lg bg-slate-50 px-2 py-1.5 text-[10.5px] text-slate-700">
+                      <input
+                        type="checkbox"
+                        disabled={working}
+                        checked={card.applyStyle}
+                        onChange={(event) =>
+                          updateRoleCard(role, (current) => ({
+                            ...current,
+                            applyStyle: event.target.checked,
+                            touched: true,
+                          }))
+                        }
+                        className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 accent-blue-600"
+                      />
+                      <span>
+                        <span className="font-medium">排版时也套用来源样式名</span>
+                        <span className="mt-0.5 block text-[9.5px] leading-relaxed text-slate-500">
+                          开启后，排版时会把对应段落的 Word 样式改成该样式名；关闭则只改字体字号段落格式，不改变原文档样式名。
+                        </span>
+                      </span>
+                    </label>
+
+                    <div className="mt-2">
+                      <StylePreview
+                        spec={card.spec}
+                        role={role}
+                        roleLabel={labelOf(role)}
+                        sampleText={card.sourceId ? candidate?.sample_text || '' : ''}
+                        missingFonts={missingFonts}
+                        compact
+                      />
+                    </div>
+
+                    <details className="mt-2 rounded-lg border border-slate-200/80 bg-white px-2.5 py-1.5">
+                      <summary className="cursor-pointer select-none text-[10.5px] font-medium text-slate-600">
+                        微调格式参数
+                      </summary>
+                      <div className="mt-2">
+                        <RoleSpecEditor
+                          role={role}
+                          spec={card.spec}
+                          disabled={working}
+                          onChange={(nextSpec) =>
+                            updateRoleCard(role, (current) => ({
+                              ...current,
+                              spec: nextSpec,
+                              touched: true,
+                            }))
                           }
-                          ariaLabel={`${candidate.name} 映射角色`}
-                          testId="mapping-role-select"
                         />
                       </div>
-                    </div>
-                  ))
-                )}
-              </div>
-              <p className="mt-2 text-[10.5px] leading-relaxed text-slate-500">
-                未映射的角色将沿用当前基础预设；内置样式只套用显式格式，不绑定模板本地样式名。
-              </p>
+                    </details>
+                  </div>
+                );
+              })}
             </div>
           </section>
 
           <details className="rounded-xl border border-slate-200/80 bg-white px-3 py-2.5 text-[11px] text-slate-600">
             <summary className="flex cursor-pointer select-none items-center gap-2 font-medium text-slate-600">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              已提取
+              <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
+              按 Word 样式核对（高级）
               <span className="text-[10.5px] font-normal text-slate-500 tabular-nums">
-                {extracted.length} 项
+                {candidates.length} 个样式
               </span>
             </summary>
-            {extracted.length > 0 ? (
-              <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto pl-1 text-[10.5px] leading-relaxed text-slate-500">
-                {extracted.map((item, index) => (
-                  <li key={index} className="break-words">
-                    · {item}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <div className="mt-2 text-[10.5px] text-slate-500">暂无提取项。</div>
+            {state.advancedNotice && (
+              <div className="mt-2 rounded-lg border border-amber-200/80 bg-amber-50 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-amber-800">
+                {state.advancedNotice}
+              </div>
             )}
+            <div className="mt-2 space-y-1.5">
+              {candidates.length === 0 ? (
+                <div className="text-[10.5px] text-slate-500">模板中未发现可映射的段落样式。</div>
+              ) : (
+                candidates.map((candidate) => {
+                  const count = Number(candidate.usage_count || 0);
+                  const currentRole =
+                    state.roleOrder.find(
+                      (role) => state.roleStates[role]?.sourceId === candidate.style_id,
+                    ) || '';
+                  const spec = specsByStyle[candidate.style_id] || {};
+                  return (
+                    <div
+                      key={candidate.style_id}
+                      className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-100 bg-slate-50/60 px-2.5 py-2"
+                    >
+                      <div className="min-w-[170px] flex-1">
+                        <div className="text-[11px] font-medium text-slate-700">
+                          {candidate.name}
+                          <span className="ml-1.5 font-mono text-[9.5px] font-normal text-slate-400">
+                            ID: {candidate.style_id}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-slate-500">
+                          正文 {count} 段{count === 0 ? ' · 备用样式' : ''}
+                        </div>
+                      </div>
+                      <div
+                        className="min-w-[180px] flex-1 truncate text-[10px] text-slate-500"
+                        title={formatRoleSummary(spec)}
+                      >
+                        {Object.keys(spec).length > 0 ? formatRoleSummary(spec) : '无显式格式'}
+                      </div>
+                      <select
+                        aria-label={`${candidate.name} 用作格式来源的角色`}
+                        disabled={working}
+                        value={currentRole}
+                        onChange={(event) =>
+                          handleAssignStyleToRole(candidate.style_id, event.target.value)
+                        }
+                        className="control-field h-7 w-[150px] shrink-0 px-2 text-[10.5px] text-slate-700 outline-none disabled:bg-slate-100"
+                      >
+                        <option value="">不指定</option>
+                        {roles
+                          .filter((role) => role.value !== 'skip' && role.value !== 'reference_continuation')
+                          .map((role) => (
+                            <option key={role.value} value={role.value}>
+                              {role.label}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </details>
 
           <details className="rounded-xl border border-slate-200/80 bg-white px-3 py-2.5 text-[11px] text-slate-600">
             <summary className="flex cursor-pointer select-none items-center gap-2 font-medium text-slate-600">
-              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-              未覆盖 / 沿用默认
-              <span className="text-[10.5px] font-normal text-slate-500 tabular-nums">
-                {missing.length} 项
-              </span>
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              识别详情与未覆盖说明
             </summary>
-            {missing.length > 0 ? (
-              <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto pl-1 text-[10.5px] leading-relaxed text-slate-500">
-                {missing.map((item, index) => (
-                  <li key={index} className="break-words">
-                    · {item}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <div className="mt-2 text-[10.5px] text-slate-500">模板规则已覆盖当前提取项。</div>
-            )}
+            <div className="mt-2 space-y-2">
+              <div>
+                <div className="text-[10.5px] font-medium text-emerald-700">
+                  已从模板提取（{(state.workExtraction.extracted || []).length} 项）
+                </div>
+                {(state.workExtraction.extracted || []).length > 0 ? (
+                  <ul className="mt-1 max-h-36 space-y-0.5 overflow-y-auto pl-1 text-[10px] leading-relaxed text-slate-500">
+                    {state.workExtraction.extracted.map((item, index) => (
+                      <li key={index} className="break-words">
+                        · {item}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="mt-1 text-[10px] text-slate-400">暂无提取项。</div>
+                )}
+              </div>
+              <div>
+                <div className="text-[10.5px] font-medium text-amber-700">
+                  未覆盖 / 沿用基础预设（{(state.workExtraction.missing || []).length} 项）
+                </div>
+                {(state.workExtraction.missing || []).length > 0 ? (
+                  <ul className="mt-1 max-h-36 space-y-0.5 overflow-y-auto pl-1 text-[10px] leading-relaxed text-slate-500">
+                    {state.workExtraction.missing.map((item, index) => (
+                      <li key={index} className="break-words">
+                        · {item}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="mt-1 text-[10px] text-slate-400">模板规则已覆盖当前提取项。</div>
+                )}
+              </div>
+            </div>
           </details>
         </div>
 
-        <footer
-          data-testid="template-footer"
-          className="flex-none border-t border-slate-200/80 bg-white px-4 py-3"
-        >
-          {error && (
-            <div className="selectable mb-2 max-h-20 overflow-y-auto break-words rounded-lg bg-red-50 px-2.5 py-2 text-[11px] leading-relaxed text-red-700">
-              {error}
+        <footer data-testid="template-footer" className="flex-none border-t border-slate-200/80 bg-white px-4 py-3">
+          {displayedError && (
+            <div className="selectable mb-2 max-h-24 overflow-y-auto break-words rounded-lg bg-red-50 px-2.5 py-2 text-[11px] leading-relaxed text-red-700">
+              {displayedError}
+            </div>
+          )}
+          {hasErrors && !displayedError && (
+            <div className="mb-2 rounded-lg bg-red-50 px-2.5 py-1.5 text-[10.5px] text-red-700">
+              请先修正标红的字段后再保存
             </div>
           )}
           <div className="flex items-center justify-end gap-2">
             <button
               type="button"
-              disabled={busy}
-              onClick={onClose}
+              disabled={working}
+              onClick={requestClose}
               className="h-9 rounded-lg border border-slate-200 bg-white px-4 text-[12px] font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:opacity-50"
             >
               取消
@@ -231,15 +1228,75 @@ export default function TemplateModal({
             <button
               type="button"
               data-testid="template-save"
-              disabled={busy || !templateName.trim()}
-              onClick={onSave}
+              disabled={working || hasErrors}
+              onClick={() => void handleSave()}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-4 text-[12px] font-semibold text-white shadow-[0_1px_2px_rgba(37,99,235,0.18)] transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
-              {busy && <Spinner className="h-3.5 w-3.5" />}
-              {busy ? '保存中…' : '保存为自定义预设'}
+              {working && <Spinner className="h-3.5 w-3.5" />}
+              {working ? '保存中…' : '保存为自定义预设'}
             </button>
           </div>
         </footer>
+
+        {state.confirm && (
+          <div className="absolute inset-0 z-10 flex items-center justify-center bg-slate-950/25 p-4">
+            <div
+              role="alertdialog"
+              aria-modal="true"
+              className="w-full max-w-[380px] rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_20px_48px_rgba(24,24,27,0.2)]"
+            >
+              {state.confirm.kind === 'close' ? (
+                <>
+                  <h3 className="text-[13px] font-semibold text-slate-900">有未保存的修改，确定放弃吗？</h3>
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
+                    当前模板导入表单的修改尚未保存，放弃后无法恢复。
+                  </p>
+                  <div className="mt-3 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setState((prev) => ({ ...prev, confirm: null }))}
+                      className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-[11.5px] font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      继续编辑
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="template-discard-confirm"
+                      onClick={onClose}
+                      className="h-8 rounded-lg bg-red-600 px-3 text-[11.5px] font-semibold text-white hover:bg-red-700"
+                    >
+                      放弃修改
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <h3 className="text-[13px] font-semibold text-slate-900">加载新模板将替换当前未保存修改</h3>
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
+                    已选择新模板：{baseName(state.confirm.path)}。确认后将重新提取并替换当前表单内容。
+                  </p>
+                  <div className="mt-3 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setState((prev) => ({ ...prev, confirm: null }))}
+                      className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-[11.5px] font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      继续编辑
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="template-reload-confirm"
+                      onClick={() => void loadNewTemplate(pendingTemplatePath)}
+                      className="h-8 rounded-lg bg-blue-600 px-3 text-[11.5px] font-semibold text-white hover:bg-blue-700"
+                    >
+                      加载新模板
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

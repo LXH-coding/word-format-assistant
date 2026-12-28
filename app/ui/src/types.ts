@@ -14,6 +14,16 @@ export interface PresetItem {
   id: string;
   name: string;
   builtin: boolean;
+  file_stem?: string;
+}
+
+export type PresetData = Record<string, unknown>;
+
+export interface PresetSourceMeta {
+  source_file_name?: string;
+  created_from?: string;
+  style_sources?: Record<string, string>;
+  [key: string]: unknown;
 }
 
 export interface RoleOption {
@@ -109,6 +119,14 @@ export interface StyleCandidate {
   name: string;
   suggested_role: string;
   has_format: boolean;
+  usage_count?: number;
+  sample_text?: string;
+}
+
+export interface ExtractionTemplateFields {
+  page?: Record<string, unknown>;
+  header?: Record<string, unknown> | null;
+  page_number?: Record<string, unknown> | null;
 }
 
 export interface Extraction {
@@ -120,6 +138,9 @@ export interface Extraction {
   default_roles: Record<string, Record<string, unknown>>;
   extracted: string[];
   missing: string[];
+  style_notes?: Record<string, string[]>;
+  missing_fonts_by_style?: Record<string, string[]>;
+  template_fields?: ExtractionTemplateFields;
 }
 
 export interface ApplyResult {
@@ -139,6 +160,32 @@ export interface BootstrapData {
   scope_labels: Record<string, string>;
   field_labels: Record<string, string>;
   align_labels: Record<string, string>;
+}
+
+export interface BackupItem {
+  id: string;
+  doc_name: string;
+  file_name: string;
+  file_path: string;
+  ext: string;
+  created_at: string;
+  sort_ts: number;
+  size_bytes: number;
+  source_path: string | null;
+  source_exists: boolean;
+  has_meta: boolean;
+}
+
+export interface BackupSummary {
+  count: number;
+  total_bytes: number;
+  path: string;
+}
+
+export interface BackupDeleteFailed {
+  id: string;
+  name: string;
+  reason: string;
 }
 
 export interface SettingsOverview {

@@ -1,5 +1,8 @@
 import type {
   ApplyResult,
+  BackupDeleteFailed,
+  BackupItem,
+  BackupSummary,
   BatchStatusResponse,
   BootstrapData,
   CheckReport,
@@ -7,7 +10,9 @@ import type {
   Extraction,
   OpenDoc,
   PlanResult,
+  PresetData,
   PresetItem,
+  PresetSourceMeta,
   ScopeKey,
   SettingsOverview,
   UpdateState,
@@ -52,6 +57,10 @@ export interface ApiContract {
     args: [path: string, basePresetId: string | null];
     result: { extraction: Extraction };
   };
+  rebase_extraction: {
+    args: [extraction: Extraction, basePresetId: string];
+    result: { extraction: Extraction };
+  };
   preview_mapping: {
     args: [extraction: Extraction, mapping: Record<string, string>, name: string];
     result: { preset: Record<string, unknown> };
@@ -60,13 +69,47 @@ export interface ApiContract {
     args: [extraction: Extraction, mapping: Record<string, string>, name: string];
     result: { saved: PresetItem; presets: PresetItem[] };
   };
+  save_imported_preset: {
+    args: [draft: PresetData, sourceMeta: PresetSourceMeta | null];
+    result: { saved: PresetItem; presets: PresetItem[] };
+  };
+  get_preset_detail: {
+    args: [presetId: string];
+    result: { preset: PresetData; path: string; builtin: boolean };
+  };
+  update_custom_preset: {
+    args: [presetId: string, draft: PresetData];
+    result: { preset: PresetData; presets: PresetItem[]; path?: string };
+  };
+  import_preset_file: {
+    args: [];
+    result: { cancelled?: boolean; saved?: PresetItem; presets?: PresetItem[] };
+  };
+  export_custom_preset: {
+    args: [presetId: string];
+    result: { cancelled?: boolean; path?: string };
+  };
   set_sidebar_open: { args: [openFlag: boolean]; result: { sidebar_open?: boolean } };
+  set_workspace_expanded: { args: [expanded: boolean]; result: { workspace_expanded?: boolean } };
   set_on_top: { args: [onTop: boolean]; result: Record<string, never> };
   save_last_preset: { args: [presetId: string]; result: Record<string, never> };
   get_settings_overview: { args: []; result: SettingsOverview };
   set_auto_check_update: { args: [enabled: boolean]; result: { auto_check_update: boolean } };
   delete_custom_preset: { args: [presetId: string]; result: { presets: PresetItem[] } };
   open_data_dir: { args: [kind: DataDirKind]; result: { path: string } };
+  list_backups: { args: []; result: { backups: BackupItem[]; summary: BackupSummary } };
+  delete_backups: {
+    args: [ids: string[]];
+    result: {
+      deleted: number;
+      failed: BackupDeleteFailed[];
+      backups: BackupItem[];
+      summary: BackupSummary;
+    };
+  };
+  reveal_backup: { args: [backupId: string]; result: { path?: string } };
+  open_backup: { args: [backupId: string]; result: { path?: string } };
+  reveal_source_doc: { args: [backupId: string]; result: { path?: string } };
   get_update_state: { args: []; result: { state: UpdateState } };
   check_update: { args: []; result: { state: UpdateState } };
   install_update_now: { args: []; result: { state: UpdateState; closing?: boolean } };
