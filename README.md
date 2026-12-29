@@ -207,7 +207,7 @@ gh workflow run release.yml --ref develop -f mode=publish -f notes "更新说明
 ```
 
 - 两段式流程：`build` job 在无 Secrets 环境下编译便携 exe 与 setup 安装包并上传临时 artifact；`publish` job 声明 `environment: release`，由 GitHub 在启动前挂起等待 `release` 环境审批（Required reviewer：`LXH-coding`；负责人经 owner 明确授权后可通过 `gh api` 代批）。批准后仅在签名步骤注入 `UPDATE_SIGNING_KEY_PEM` 写入 `%RUNNER_TEMP%` 临时私钥文件，并在 `finally` 中立即删除临时私钥文件、清空环境变量。
-- 发布阶段不重编 exe：下载 `build` 的未签名双 exe，复用便携 exe 重算签名清单，打 annotated tag `v<version>` 并推送，再创建非草稿 Release 上传 4 个资产（便携 exe、setup 安装包、`latest.json`、`SHA256SUMS`），最后由 `scripts/verify_remote_release.py` 自动核对远端资产 size/digest 与公开 `latest.json` 验签。
+- 发布阶段不重编 exe：下载 `build` 的未签名双 exe，复用便携 exe 重算签名清单，再调用 `gh release create ... --target <github.sha>` 由 GitHub 服务端在目标 commit 创建 `v<version>` tag（lightweight tag）并发布非草稿 Release 上传 4 个资产（便携 exe、setup 安装包、`latest.json`、`SHA256SUMS`）；不预先本地推 tag，避免中途失败留下无法删除的孤儿 tag 锁死版本号。最后由 `scripts/verify_remote_release.py` 自动核对远端资产 size/digest、公开 `latest.json` 验签与远端 tag 指向 commit。
 - 安全护栏：仅允许从 `develop` 分支手动触发；`publish` 模式拒绝覆盖已存在的 tag/Release 版本；`dry-run` 完全不需要私钥；私钥只存在 `release` 环境 Secrets 中，仓库 Actions 默认权限为只读，只有 `publish` job 显式声明 `contents: write`。
 - 产物同步到本机目录（从 GitHub Release 下载 4 个资产并核对官方 size/digest 与签名后写入，拒绝删除目标目录内的陌生文件）：
 

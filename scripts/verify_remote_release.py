@@ -123,10 +123,10 @@ def validate_release_assets(
     normalized = normalize_version(version)
     if not isinstance(release, dict):
         raise VerifyError("Release API 返回的不是 JSON 对象")
-    if release.get("isDraft") is not False:
-        raise VerifyError("Release 必须是已发布状态（isDraft=false）")
-    if release.get("isPrerelease") is not False:
-        raise VerifyError("Release 不能是预发布状态（isPrerelease=false）")
+    if release.get("draft") is not False:
+        raise VerifyError("Release 必须是已发布状态（draft=false）")
+    if release.get("prerelease") is not False:
+        raise VerifyError("Release 不能是预发布状态（prerelease=false）")
     assets = release.get("assets")
     if not isinstance(assets, list):
         raise VerifyError("Release 缺少 assets 列表")
@@ -317,6 +317,24 @@ def fetch_release_json(
     return data
 
 
+def parse_tag_commit(ls_remote_output: str, version: str) -> str:
+    """从 git ls-remote 输出解析 tag 指向的 commit（兼容 annotated 与 lightweight）。"""
+    normalized = normalize_version(version)
+    tag_ref = f"refs/tags/v{normalized}"
+    peeled_ref = f"{tag_ref}^{{}}"
+    refs: dict[str, str] = {}
+    for line in (ls_remote_output or "").splitlines():
+        parts = line.strip().split()
+        if len(parts) < 2:
+            continue
+        refs[parts[1]] = parts[0]
+    if peeled_ref in refs:
+        return refs[peeled_ref]
+    if tag_ref in refs:
+        return refs[tag_ref]
+    raise VerifyError(f"远端不存在 tag v{normalized}")
+
+
 def verify_tag_commit(
     version: str,
     expected_commit: str | None = None,
@@ -325,14 +343,19 @@ def verify_tag_commit(
 ) -> str:
     normalized = normalize_version(version)
     tag = f"v{normalized}"
-    command = ["git", "rev-parse", f"{tag}^{{}}"]
+    command = [
+        "git",
+        "ls-remote",
+        "--tags",
+        "origin",
+        f"refs/tags/{tag}",
+        f"refs/tags/{tag}^{{}}",
+    ]
     result = run(command, text=True, encoding="utf-8", capture_output=True, check=False)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()[:400]
-        raise VerifyError(f"无法解析本地 tag {tag}：{detail}")
-    actual = result.stdout.strip()
-    if not actual:
-        raise VerifyError(f"tag {tag} 解析结果为空")
+        raise VerifyError(f"无法查询远端 tag {tag}：{detail}")
+    actual = parse_tag_commit(result.stdout, normalized)
     if expected_commit and actual.lower() != expected_commit.strip().lower():
         raise VerifyError(
             f"tag {tag} 指向 {actual}，与预期 commit {expected_commit} 不一致"
@@ -370,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
     log(f"Release URL：{release.get('html_url') or release.get('url') or ''}")
     log("远端资产核对通过：4 个资产大小与 SHA-256 一致")
     log("公开 latest.json 核对通过：版本、内容与 Ed25519 签名一致")
-    log(f"tag v{version} 指向 commit：{tag_commit}")
+    log(f"远端 tag v{version} 指向 commit：{tag_commit}")
     log("REMOTE VERIFIED OK")
     return 0
 

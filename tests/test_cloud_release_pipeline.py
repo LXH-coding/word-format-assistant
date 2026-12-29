@@ -118,8 +118,8 @@ def _release_payload(
         )
     return {
         "tag_name": f"v{version}",
-        "isDraft": False,
-        "isPrerelease": False,
+        "draft": False,
+        "prerelease": False,
         "html_url": f"https://example.invalid/releases/tag/v{version}",
         "assets": assets,
     }
@@ -292,9 +292,27 @@ def test_verify_release_assets_rejects_bad_asset_sets(tmp_path: Path) -> None:
         verify.validate_release_assets(version, non_ascii, release_dir)
 
     draft = json.loads(json.dumps(release))
-    draft["isDraft"] = True
-    with pytest.raises(verify.VerifyError, match="isDraft"):
+    draft["draft"] = True
+    with pytest.raises(verify.VerifyError, match="draft=false"):
         verify.validate_release_assets(version, draft, release_dir)
+
+    prerelease = json.loads(json.dumps(release))
+    prerelease["prerelease"] = True
+    with pytest.raises(verify.VerifyError, match="prerelease=false"):
+        verify.validate_release_assets(version, prerelease, release_dir)
+
+    # 真实 gh api REST 响应没有 isDraft/isPrerelease 键，只有 draft/prerelease
+    real_shape = json.loads(json.dumps(release))
+    assert "isDraft" not in real_shape and "isPrerelease" not in real_shape
+    assert verify.validate_release_assets(version, real_shape, release_dir) == []
+
+    camel_case_only = json.loads(json.dumps(release))
+    del camel_case_only["draft"]
+    del camel_case_only["prerelease"]
+    camel_case_only["isDraft"] = False
+    camel_case_only["isPrerelease"] = False
+    with pytest.raises(verify.VerifyError, match="draft=false"):
+        verify.validate_release_assets(version, camel_case_only, release_dir)
 
     digest_mismatch = json.loads(json.dumps(release))
     digest_mismatch["assets"][0]["digest"] = "sha256:" + "f" * 64
@@ -342,6 +360,47 @@ def test_verify_public_latest_checks_content_and_signature(tmp_path: Path) -> No
             fetch_bytes=lambda url: json.dumps(wrong_version).encode("utf-8"),
             attempts=1,
         )
+
+
+def test_verify_tag_commit_parses_annotated_and_lightweight_remote_tags() -> None:
+    verify = _load_script("verify_remote_release")
+    version = "0.2.7"
+    commit = "a" * 40
+    tag_object = "b" * 40
+
+    annotated = subprocess.CompletedProcess(
+        ["git"],
+        0,
+        stdout=f"{tag_object}\trefs/tags/v{version}\n{commit}\trefs/tags/v{version}^{{}}\n",
+        stderr="",
+    )
+    lightweight = subprocess.CompletedProcess(
+        ["git"],
+        0,
+        stdout=f"{commit}\trefs/tags/v{version}\n",
+        stderr="",
+    )
+    calls: list[list[str]] = []
+
+    def make_run(result: subprocess.CompletedProcess[str]):
+        def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            calls.append(command)
+            return result
+
+        return fake_run
+
+    assert verify.verify_tag_commit(version, commit, run=make_run(annotated)) == commit
+    assert verify.verify_tag_commit(version, commit, run=make_run(lightweight)) == commit
+    assert verify.parse_tag_commit(annotated.stdout, version) == commit
+    assert verify.parse_tag_commit(lightweight.stdout, version) == commit
+    assert calls[0][:4] == ["git", "ls-remote", "--tags", "origin"]
+    assert f"refs/tags/v{version}^{{}}" in calls[0]
+
+    with pytest.raises(verify.VerifyError, match="不一致"):
+        verify.verify_tag_commit(version, "c" * 40, run=make_run(lightweight))
+    empty = subprocess.CompletedProcess(["git"], 0, stdout="", stderr="")
+    with pytest.raises(verify.VerifyError, match="不存在"):
+        verify.verify_tag_commit(version, commit, run=make_run(empty))
 
 
 # ---------- sync_main_release.py ----------
@@ -510,3 +569,48 @@ def test_release_workflow_static_contract() -> None:
     assert publish["environment"] == "release"
     assert "inputs.mode == 'publish'" in publish["if"]
     assert publish["permissions"] == {"contents": "write"}
+
+
+def test_release_workflow_pwsh_and_tag_creation_contract() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    data = yaml.safe_load(text)
+    assert data["defaults"]["run"]["shell"] == "pwsh"
+    assert "git push" not in text
+    assert "git tag" not in text
+
+    run_scripts: list[str] = []
+    for job in data["jobs"].values():
+        for step in job["steps"]:
+            if isinstance(step.get("run"), str):
+                run_scripts.append(step["run"])
+    assert run_scripts
+    for script in run_scripts:
+        if "$ErrorActionPreference = 'Stop'" in script:
+            assert "$PSNativeCommandUseErrorActionPreference = $false" in script
+    assert any("$ErrorActionPreference = 'Stop'" in script for script in run_scripts)
+    publish_step = next(
+        step
+        for step in data["jobs"]["publish"]["steps"]
+        if step.get("name") == "Publish GitHub Release"
+    )
+    assert "--target ${{ github.sha }}" in publish_step["run"]
+
+
+def test_publish_build_commands_target_flag() -> None:
+    publish = _load_script("publish_release")
+    common = dict(
+        gh="gh",
+        tag="v0.2.7",
+        repo="owner/repo",
+        title="Word 排版助手 v0.2.7",
+        notes_file="notes.md",
+        files=["word-format-assistant-0.2.7.exe"],
+        draft=False,
+        clobber=True,
+    )
+    with_target = publish.build_commands(release_exists=False, target="abc123", **common)[0]
+    assert with_target[with_target.index("--target") + 1] == "abc123"
+    without_target = publish.build_commands(release_exists=False, **common)[0]
+    assert "--target" not in without_target
+    existing = publish.build_commands(release_exists=True, target="abc123", **common)
+    assert all("--target" not in command for command in existing)

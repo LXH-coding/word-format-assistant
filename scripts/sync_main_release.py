@@ -126,6 +126,10 @@ def verify_downloaded_release(
     normalized = normalize_version(version)
     if not isinstance(release, dict):
         raise SyncError("Release API 返回的不是 JSON 对象")
+    if release.get("draft") is not False:
+        raise SyncError("Release 必须是已发布状态（draft=false）")
+    if release.get("prerelease") is not False:
+        raise SyncError("Release 不能是预发布状态（prerelease=false）")
     assets = release.get("assets")
     if not isinstance(assets, list):
         raise SyncError("Release 缺少 assets 列表")
