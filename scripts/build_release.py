@@ -53,7 +53,12 @@ ICON_PATH = ROOT / "scripts" / "app.ico"
 
 
 def log(message: str) -> None:
-    print(f"[build_release] {message}", flush=True)
+    text = f"[build_release] {message}"
+    try:
+        print(text, flush=True)
+    except UnicodeEncodeError:
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        print(text.encode(encoding, errors="replace").decode(encoding), flush=True)
 
 
 def sha256_file(path: Path) -> str:

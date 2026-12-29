@@ -44,7 +44,12 @@ class SyncError(RuntimeError):
 
 
 def log(message: str) -> None:
-    print(f"[sync_main_release] {message}", flush=True)
+    text = f"[sync_main_release] {message}"
+    try:
+        print(text, flush=True)
+    except UnicodeEncodeError:
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        print(text.encode(encoding, errors="replace").decode(encoding), flush=True)
 
 
 def sha256_bytes(data: bytes) -> str:
