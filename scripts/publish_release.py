@@ -138,6 +138,7 @@ def build_commands(
     draft: bool,
     clobber: bool,
     release_exists: bool,
+    target: str | None = None,
 ) -> list[list[str]]:
     if not release_exists:
         command = [
@@ -153,6 +154,8 @@ def build_commands(
             notes_file,
             "--latest",
         ]
+        if target:
+            command += ["--target", target]
         if draft:
             command.append("--draft")
         command += files
@@ -345,6 +348,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--title", default=None, help="Release 标题")
     parser.add_argument("--draft", action="store_true", help="创建为草稿 Release")
     parser.add_argument(
+        "--target",
+        default=None,
+        help="创建 Release 且 tag 尚不存在时，由 GitHub 服务端在指定 commit 创建 tag",
+    )
+    parser.add_argument(
         "--clobber",
         action="store_true",
         help="兼容参数；已有 Release 上传时始终带 --clobber 覆盖同名资产",
@@ -407,6 +415,7 @@ def main(argv: list[str] | None = None) -> int:
                 draft=args.draft,
                 clobber=True,
                 release_exists=False,
+                target=args.target,
             )[0]
             upload_cmd, edit_cmd = build_commands(
                 gh="gh",
@@ -418,6 +427,7 @@ def main(argv: list[str] | None = None) -> int:
                 draft=args.draft,
                 clobber=True,
                 release_exists=True,
+                target=args.target,
             )
             log("dry-run：不会调用 gh，不会创建 tag/Release，也不会写入远端。")
             log("若 Release 尚不存在：")
@@ -445,6 +455,7 @@ def main(argv: list[str] | None = None) -> int:
                 draft=args.draft,
                 clobber=True,
                 release_exists=False,
+                target=args.target,
             )[0]
             release_exists = _run_create_with_recovery(
                 gh=gh,
@@ -463,6 +474,7 @@ def main(argv: list[str] | None = None) -> int:
                 draft=args.draft,
                 clobber=True,
                 release_exists=True,
+                target=args.target,
             )
             for command in commands:
                 _run_gh(command)

@@ -567,6 +567,60 @@ def _resolve_notes(args: argparse.Namespace, version: str) -> str:
     return f"Word 排版助手 v{version}"
 
 
+def _clean_build_only_dir(out_dir: Path, keep_names: set[str]) -> None:
+    for entry in out_dir.iterdir():
+        if entry.is_file() and entry.name not in keep_names:
+            try:
+                entry.unlink()
+            except OSError as exc:
+                raise SystemExit(f"清理旧构建产物失败：{entry}（{exc}）") from exc
+
+
+def _run_build_only(args: argparse.Namespace, version: str) -> int:
+    out_dir = Path(args.out_dir) if args.out_dir else ROOT / "release" / f"v{version}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    portable_name = f"{APP_NAME}-{version}.exe"
+    setup_name = f"{APP_NAME}-setup-{version}.exe"
+    keep_names = {portable_name, setup_name}
+
+    _clean_build_only_dir(out_dir, keep_names)
+
+    build_frontend(force=True)
+    built_exe = build_pyinstaller(version=version)
+    target_exe = out_dir / portable_name
+    if built_exe.resolve() != target_exe.resolve():
+        shutil.copy2(built_exe, target_exe)
+
+    setup_exe = build_installer(
+        version=version,
+        portable_exe=target_exe,
+        out_dir=out_dir,
+        iscc_path=args.iscc,
+    )
+
+    for path in (target_exe, setup_exe):
+        if not path.is_file() or path.stat().st_size <= 0:
+            raise SystemExit(f"构建产物缺失或为空：{path}")
+        if not is_safe_ascii_asset_name(path.name):
+            raise SystemExit(f"构建产物文件名必须为 ASCII 安全名：{path.name!r}")
+    actual_files = {entry.name for entry in out_dir.iterdir() if entry.is_file()}
+    if actual_files != keep_names:
+        raise SystemExit(
+            f"构建产物目录应恰好包含 {sorted(keep_names)}，实际：{sorted(actual_files)}"
+        )
+    if (out_dir / "latest.json").exists() or (out_dir / "SHA256SUMS").exists():
+        raise SystemExit("构建产物目录不得包含 latest.json 或 SHA256SUMS")
+
+    log(f"版本：{version}")
+    log(f"模式：--build-only（未加载私钥、未生成签名清单）")
+    for path in (target_exe, setup_exe):
+        log(
+            f"产物：{path}（{path.stat().st_size} bytes，SHA-256 {sha256_file(path)}）"
+        )
+    log(f"产物目录：{out_dir}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="构建并签名 Word 排版助手单文件 exe")
     parser.add_argument("--version", default=None, help="覆盖版本号（默认读取 app/version.py）")
@@ -580,12 +634,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--key", default=None, help="Ed25519 私钥 PEM 路径")
     parser.add_argument("--skip-installer", action="store_true", help="跳过 Inno Setup 安装包构建")
     parser.add_argument("--iscc", default=None, help="指定 Inno Setup ISCC.exe 路径")
+    parser.add_argument(
+        "--build-only",
+        action="store_true",
+        help="只构建前端、PyInstaller 便携 exe 与 Inno Setup 安装包到指定目录，不加载私钥、不生成签名清单（供云端编译阶段使用）",
+    )
     args = parser.parse_args(argv)
 
     try:
         version = normalize_version(args.version or __version__)
     except UpdateError as exc:
         raise SystemExit(str(exc)) from exc
+    if args.build_only:
+        if args.skip_pyinstaller:
+            raise SystemExit("--build-only 与 --skip-pyinstaller 互斥，请只保留一个")
+        return _run_build_only(args, version)
     repo = read_repo(args.repo)
     key = load_private_key(args.key)
     derived_pub = public_key_hex(key)
