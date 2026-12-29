@@ -194,7 +194,28 @@ python -m app.main
 
 也可把 `WORDAPP_UPDATE_FEED` 设为本地目录路径（替换示例路径中的 `v0.1.0` 为对应版本目录，如 `release/v0.2.7`）。篡改 Feed 中 exe、`signed.sums` 或版本号可复现 SHA-256/验签/降级拒绝路径。
 
-### 5. 本地打包与发布命令
+### 5. 发布命令（云端推荐与本地兜底）
+
+#### 推荐：GitHub 云端一键发布（方案 A）
+
+```powershell
+# 只编译验证：不签名、不碰私钥、不创建 tag/Release（无需审批）
+gh workflow run release.yml --ref develop -f mode=dry-run
+
+# 正式发布：notes 必填（Markdown 文本）
+gh workflow run release.yml --ref develop -f mode=publish -f notes "更新说明 Markdown"
+```
+
+- 两段式流程：`build` job 在无 Secrets 环境下编译便携 exe 与 setup 安装包并上传临时 artifact；`publish` job 声明 `environment: release`，由 GitHub 在启动前挂起等待 `release` 环境审批（Required reviewer：`LXH-coding`；负责人经 owner 明确授权后可通过 `gh api` 代批）。批准后仅在签名步骤注入 `UPDATE_SIGNING_KEY_PEM` 写入 `%RUNNER_TEMP%` 临时私钥文件，并在 `finally` 中立即删除临时私钥文件、清空环境变量。
+- 发布阶段不重编 exe：下载 `build` 的未签名双 exe，复用便携 exe 重算签名清单，打 annotated tag `v<version>` 并推送，再创建非草稿 Release 上传 4 个资产（便携 exe、setup 安装包、`latest.json`、`SHA256SUMS`），最后由 `scripts/verify_remote_release.py` 自动核对远端资产 size/digest 与公开 `latest.json` 验签。
+- 安全护栏：仅允许从 `develop` 分支手动触发；`publish` 模式拒绝覆盖已存在的 tag/Release 版本；`dry-run` 完全不需要私钥；私钥只存在 `release` 环境 Secrets 中，仓库 Actions 默认权限为只读，只有 `publish` job 显式声明 `contents: write`。
+- 产物同步到本机目录（从 GitHub Release 下载 4 个资产并核对官方 size/digest 与签名后写入，拒绝删除目标目录内的陌生文件）：
+
+```powershell
+python scripts/sync_main_release.py --version 0.2.8 --dest "C:\path\to\main\release\v0.2.8"
+```
+
+#### 本地打包与发布（兜底）
 
 ```powershell
 cd app/ui
@@ -206,7 +227,7 @@ python scripts/build_release.py --notes "更新说明" --key C:/path/to/update_e
 ```
 
 - 输出到 `release/v<version>/`：`word-format-assistant-<version>.exe`（便携载荷）、`word-format-assistant-setup-<version>.exe`（Inno 安装包）、`SHA256SUMS`、`latest.json`。脚本自动写入 PyInstaller 版本资源（`CompanyName=LXH`、`FileVersion` 等）并使用已提交的多尺寸 `scripts/app.ico`（缺失时才兜底生成），校验私钥推导公钥与 `UPDATE_PUBLIC_KEY_HEX` 一致、内置公钥验签通过、安装包未被误签进 `latest.json`。
-- 可选参数：`--build-ui` 强制重建前端；`--notes-file <path>` 从文件读取说明；`--skip-pyinstaller --exe <path>` 复用已有 exe 重算签名清单并打安装包；`--skip-installer` 只产便携 exe 三件套；`--iscc <path>` 指定 `ISCC.exe`（默认自动查找 Inno Setup 6）；`--key` 指定私钥路径（默认 `.secrets/update_ed25519_private.pem` 或 `UPDATE_SIGNING_KEY_PATH`）。打包安装包前需安装 Inno Setup 6（例如 `winget install JRSoftware.InnoSetup`）。
+- 可选参数：`--build-ui` 强制重建前端；`--notes-file <path>` 从文件读取说明；`--skip-pyinstaller --exe <path>` 复用已有 exe 重算签名清单并打安装包；`--skip-installer` 只产便携 exe 三件套；`--build-only` 只编译前端、便携 exe 与安装包到目标目录（不加载私钥、不生成签名清单，与 `--skip-pyinstaller` 互斥）；`--iscc <path>` 指定 `ISCC.exe`（默认自动查找 Inno Setup 6）；`--key` 指定私钥路径（默认 `.secrets/update_ed25519_private.pem` 或 `UPDATE_SIGNING_KEY_PATH`）。打包安装包前需安装 Inno Setup 6（例如 `winget install JRSoftware.InnoSetup`）。
 
 ```powershell
 # 仅打印将执行的 gh 命令，不访问远端

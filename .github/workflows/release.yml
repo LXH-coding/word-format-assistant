@@ -1,0 +1,295 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "运行模式：dry-run 只编译验证（不签名不发版）；publish 正式签名发布"
+        required: true
+        type: choice
+        options:
+          - dry-run
+          - publish
+        default: dry-run
+      notes:
+        description: "更新说明（Markdown 文本；publish 模式下必填）"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-pipeline
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Gate branch and version
+        id: meta
+        shell: pwsh
+        env:
+          MODE: ${{ inputs.mode }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REF -ne "refs/heads/develop") {
+            Write-Error "只允许从 develop 分支触发发布流水线（当前 $env:GITHUB_REF）"
+            exit 1
+          }
+          $version = @'
+          import pathlib, re
+          text = pathlib.Path("app/version.py").read_text(encoding="utf-8")
+          match = re.search(r'__version__\s*=\s*["\']([^"\']+)["\']', text)
+          assert match, "version not found"
+          print(match.group(1))
+          '@ | python -
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($version)) {
+            Write-Error "无法从 app/version.py 提取版本号"
+            exit 1
+          }
+          $version = $version.Trim()
+          "RELEASE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          $tag = "v$version"
+          $tagExists = [bool](git ls-remote --tags origin "refs/tags/$tag")
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          if ($tagExists -or $releaseExists) {
+            if ($env:MODE -eq 'publish') {
+              Write-Error "版本 $tag 的 tag 或 Release 已存在，拒绝覆盖已发布版本，请先升级版本号"
+              exit 1
+            } else {
+              Write-Warning "dry-run 复用当前版本号编译验证，不会创建或修改远端 tag/Release"
+            }
+          }
+          Write-Host "版本：$version 模式：$($env:MODE)"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v5
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: "app/ui/package-lock.json"
+
+      - name: Install frontend dependencies
+        working-directory: app/ui
+        run: npm ci
+
+      - name: Build unsigned binaries
+        run: python scripts/build_release.py --build-only
+
+      - name: Upload unsigned binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-binaries-${{ env.RELEASE_VERSION }}
+          path: release/v${{ env.RELEASE_VERSION }}/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Write build summary
+        shell: pwsh
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = $env:RELEASE_VERSION
+          $dir = "release/v$v"
+          $exe = Join-Path $dir "word-format-assistant-$v.exe"
+          $setup = Join-Path $dir "word-format-assistant-setup-$v.exe"
+          $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLower()
+          $setupHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash.ToLower()
+          $lines = @(
+            "## 云端发布流水线 - 编译阶段",
+            "",
+            "- 版本：``$v``",
+            "- 模式：``$($env:MODE)``",
+            "- Commit：``$($env:GITHUB_SHA)``",
+            "- ``word-format-assistant-$v.exe``：$((Get-Item -LiteralPath $exe).Length) bytes，SHA-256 ``$exeHash``",
+            "- ``word-format-assistant-setup-$v.exe``：$((Get-Item -LiteralPath $setup).Length) bytes，SHA-256 ``$setupHash``"
+          )
+          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+  publish:
+    needs: build
+    if: ${{ inputs.mode == 'publish' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Download unsigned binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: unsigned-binaries-${{ needs.build.outputs.version }}
+          path: release/v${{ needs.build.outputs.version }}
+
+      - name: Verify downloaded binaries
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = $env:RELEASE_VERSION
+          if ([string]::IsNullOrWhiteSpace($v)) {
+            Write-Error "缺少构建版本号"
+            exit 1
+          }
+          "RELEASE_VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $dir = "release/v$v"
+          $expected = @("word-format-assistant-$v.exe", "word-format-assistant-setup-$v.exe") | Sort-Object
+          $actual = @(Get-ChildItem -LiteralPath $dir -File | ForEach-Object { $_.Name } | Sort-Object)
+          if ($actual.Count -ne 2 -or (Compare-Object $expected $actual)) {
+            Write-Error "下载产物目录应恰好包含 2 个 exe，实际：$($actual -join ', ')"
+            exit 1
+          }
+          foreach ($name in $expected) {
+            $item = Get-Item -LiteralPath (Join-Path $dir $name)
+            if ($item.Length -le 0) {
+              Write-Error "下载产物为空：$name"
+              exit 1
+            }
+          }
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Prepare notes and sign release artifacts
+        shell: pwsh
+        env:
+          MODE: ${{ inputs.mode }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+          UPDATE_SIGNING_KEY_PEM: ${{ secrets.UPDATE_SIGNING_KEY_PEM }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:MODE -eq 'publish' -and [string]::IsNullOrWhiteSpace($env:RELEASE_NOTES)) {
+            throw "publish 模式下 notes 不能为空，请写明更新说明"
+          }
+          $v = $env:RELEASE_VERSION
+          $notesFile = Join-Path $env:RUNNER_TEMP "release_notes.md"
+          $keyFile = Join-Path $env:RUNNER_TEMP "update_ed25519_private.pem"
+          [IO.File]::WriteAllText($notesFile, $env:RELEASE_NOTES, [Text.UTF8Encoding]::new($false))
+          [IO.File]::WriteAllText($keyFile, $env:UPDATE_SIGNING_KEY_PEM, [Text.UTF8Encoding]::new($false))
+          try {
+            if ((Get-Item -LiteralPath $keyFile).Length -le 0) {
+              throw "签名私钥为空"
+            }
+            $keyText = [IO.File]::ReadAllText($keyFile)
+            if ($keyText -notmatch 'PRIVATE KEY') {
+              throw "签名私钥格式无效（缺少 PRIVATE KEY）"
+            }
+            python scripts/build_release.py --skip-pyinstaller --skip-installer --version $v --exe "release/v$v/word-format-assistant-$v.exe" --out-dir "release/v$v" --key $keyFile --notes-file $notesFile
+            if ($LASTEXITCODE -ne 0) {
+              throw "签名构建失败（exit $LASTEXITCODE）"
+            }
+          } finally {
+            Remove-Item -Force -LiteralPath $keyFile -ErrorAction SilentlyContinue
+            $env:UPDATE_SIGNING_KEY_PEM = ""
+          }
+          $dir = "release/v$v"
+          $expected = @(
+            "latest.json",
+            "SHA256SUMS",
+            "word-format-assistant-setup-$v.exe",
+            "word-format-assistant-$v.exe"
+          ) | Sort-Object
+          $actual = @(Get-ChildItem -LiteralPath $dir -File | ForEach-Object { $_.Name } | Sort-Object)
+          if ($actual.Count -ne 4 -or (Compare-Object $expected $actual)) {
+            Write-Error "签名后产物目录应恰好包含 4 个文件，实际：$($actual -join ', ')"
+            exit 1
+          }
+
+      - name: Create and push annotated tag
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = $env:RELEASE_VERSION
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          $existing = git ls-remote --tags origin "refs/tags/v$v"
+          if ($existing) {
+            Write-Error "远端已存在 tag v$v，拒绝覆盖"
+            exit 1
+          }
+          git tag -a "v$v" -m "Release v$v" ${{ github.sha }}
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "创建 annotated tag 失败"
+            exit 1
+          }
+          git push origin "refs/tags/v$v"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "推送 tag 失败"
+            exit 1
+          }
+          $resolved = (git rev-parse "v$($v)^{}").Trim()
+          if ($resolved -ne "${{ github.sha }}") {
+            Write-Error "tag v$v 指向 $resolved，与预期 ${{ github.sha }} 不一致"
+            exit 1
+          }
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $v = $env:RELEASE_VERSION
+          python scripts/publish_release.py --version $v --repo ${{ github.repository }} --release-dir "release/v$v" --notes-file "$env:RUNNER_TEMP\release_notes.md"
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Verify remote release and summarize
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $v = $env:RELEASE_VERSION
+          $verifyOutput = Join-Path $env:RUNNER_TEMP "verify_output.txt"
+          python scripts/verify_remote_release.py --version $v --repo ${{ github.repository }} --release-dir "release/v$v" --expected-commit ${{ github.sha }} 2>&1 | Tee-Object -FilePath $verifyOutput
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+          Get-Content -LiteralPath $verifyOutput | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
