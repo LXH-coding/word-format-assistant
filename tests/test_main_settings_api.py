@@ -13,9 +13,12 @@ import pytest
 from app.main import (
     COLLAPSED_OUTER_WIDTH,
     SIDEBAR_WIDTH,
+    WORKSPACE_OUTER_WIDTH,
     Api,
     _app_icon_path,
     _compute_sidebar_bounds,
+    _compute_workspace_bounds,
+    _compute_workspace_restore_bounds,
     _persist_window_state,
     _update_settings,
 )
@@ -426,8 +429,10 @@ def test_get_settings_overview_counts_backups_and_reports_paths() -> None:
 
     bdir = backups_dir()
     (bdir / "nested").mkdir(parents=True, exist_ok=True)
-    (bdir / "one.bak").write_bytes(b"1234")
-    (bdir / "nested" / "two.bak").write_bytes(b"12345678")
+    # 新口径按「备份次数」统计：每个一级目录一条记录，根目录散落 docx 也各算一条；忽略无关 .bak
+    (bdir / "one_内存快照.docx").write_bytes(b"1234")
+    (bdir / "nested" / "two_内存快照.docx").write_bytes(b"12345678")
+    (bdir / "nested" / "ignored.bak").write_bytes(b"ignored")
 
     api = Api()
     result = api.get_settings_overview()
@@ -547,3 +552,185 @@ def test_app_icon_path_points_to_repo_icon() -> None:
     assert icon.parent.name == "scripts"
     expected = Path(__file__).resolve().parent.parent / "scripts" / "app.ico"
     assert icon.resolve() == expected.resolve()
+
+
+def test_set_workspace_expanded_fallback_restores_sidebar_states() -> None:
+    window = FakeWindow(width=380, height=760, x=600, y=100)
+    api = Api()
+    api.bind_window(window)
+
+    assert api.set_workspace_expanded(True) == {"ok": True, "workspace_expanded": True}
+    assert window.width == WORKSPACE_OUTER_WIDTH == 920
+    assert window.x == 60
+    assert window.x + window.width == 980
+    assert window.height == 760 and window.y == 100
+    # 重复调用幂等
+    resize_count = len(window.resize_calls)
+    assert api.set_workspace_expanded(True)["workspace_expanded"] is True
+    assert len(window.resize_calls) == resize_count
+
+    assert api.set_workspace_expanded(False) == {"ok": True, "workspace_expanded": False}
+    assert (window.x, window.width, window.x + window.width) == (600, 380, 980)
+    assert api.set_workspace_expanded(False)["workspace_expanded"] is False
+
+    # 进入前侧栏打开：收起恢复到 380 + 248
+    api2 = Api()
+    window2 = FakeWindow(width=380, height=760, x=600, y=100)
+    api2.bind_window(window2)
+    assert api2.set_sidebar_open(True)["sidebar_open"] is True
+    assert (window2.x, window2.width) == (352, 628)
+    assert api2.set_workspace_expanded(True)["workspace_expanded"] is True
+    assert (window2.x, window2.width, window2.x + window2.width) == (60, 920, 980)
+    assert api2.set_workspace_expanded(False)["workspace_expanded"] is False
+    assert (window2.x, window2.width, window2.x + window2.width) == (352, 628, 980)
+
+
+def test_workspace_expanded_sidebar_toggle_uses_latest_state_on_restore() -> None:
+    api = Api()
+    window = FakeWindow(width=380, height=760, x=600, y=100)
+    api.bind_window(window)
+    api.set_sidebar_open(True)  # 进入前侧栏开
+    api.set_workspace_expanded(True)
+    assert (window.x, window.width) == (60, 920)
+
+    # 加宽期间关闭侧栏：不改外层窗口宽度
+    assert api.set_sidebar_open(False) == {"ok": True, "sidebar_open": False}
+    assert (window.x, window.width) == (60, 920)
+    assert api.set_workspace_expanded(False)["workspace_expanded"] is False
+    assert (window.x, window.width, window.x + window.width) == (600, 380, 980)
+
+    # 进入前侧栏关，加宽期间打开
+    api2 = Api()
+    window2 = FakeWindow(width=380, height=760, x=600, y=100)
+    api2.bind_window(window2)
+    api2.set_workspace_expanded(True)
+    assert (window2.x, window2.width) == (60, 920)
+    assert api2.set_sidebar_open(True)["sidebar_open"] is True
+    assert (window2.x, window2.width) == (60, 920)
+    assert api2.set_workspace_expanded(False)["workspace_expanded"] is False
+    assert (window2.x, window2.width, window2.x + window2.width) == (352, 628, 980)
+
+
+def test_workspace_expanded_persist_writes_base_collapsed_x_not_widened_x() -> None:
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    window = FakeWindow(width=380, height=800, x=600, y=150)
+    api = Api()
+    api.bind_window(window)
+    api.set_sidebar_open(True)
+    api.set_workspace_expanded(True)
+    assert window.x == 60 and window.width == 920
+    _persist_window_state(window, api)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["window_width"] == COLLAPSED_OUTER_WIDTH == 380
+    assert saved["window_x"] == 600
+    assert saved["window_height"] == 800
+    assert saved["window_y"] == 150
+
+    # 加宽期间再把侧栏关掉，持久化仍写收起前基准 x
+    api.set_sidebar_open(False)
+    _persist_window_state(window, api)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["window_width"] == 380
+    assert saved["window_x"] == 600
+
+
+def test_compute_workspace_bounds_dpi_clamp_and_restore() -> None:
+    expanded = _compute_workspace_bounds(900, 200, 1470, 1340, 1.5, 0, 2560)
+    assert expanded == (1470 - round(920 * 1.5), 200, 1470, 1340)
+    assert expanded[2] - expanded[0] == 1380
+
+    clamped = _compute_workspace_bounds(0, 100, 500, 860, 1.0, 0, 1920)
+    assert clamped[0] == 16
+    assert clamped[2] - clamped[0] == 920
+    assert clamped[2] - clamped[0] <= 1920 - 32
+
+    narrow = _compute_workspace_bounds(0, 100, 500, 860, 1.0, 0, 600)
+    width = narrow[2] - narrow[0]
+    assert width == 600 - 32
+    assert narrow[0] >= 16
+    assert width < 680  # 屏幕本身更小时以可用宽度为准
+
+    pre_closed = (900, 200, 1470, 1340)
+    assert _compute_workspace_restore_bounds(pre_closed, 1.5, False, 0) == (900, 200, 1470, 1340)
+    assert _compute_workspace_restore_bounds(pre_closed, 1.5, True, 0) == (528, 200, 1470, 1340)
+
+    pre_sidebar = (528, 200, 1470, 1340)
+    assert _compute_workspace_restore_bounds(pre_sidebar, 1.5, False, 0) == (900, 200, 1470, 1340)
+    assert _compute_workspace_restore_bounds(pre_sidebar, 1.5, True, 0) == (528, 200, 1470, 1340)
+
+
+class _FakeCFunc:
+    def __init__(self, fn) -> None:
+        self._fn = fn
+        self.argtypes = None
+        self.restype = None
+
+    def __call__(self, *args):
+        return self._fn(*args)
+
+
+class _FakeUser32ForWorkspace:
+    def __init__(self, scale: float = 1.5) -> None:
+        self.scale = scale
+        self.rect = (900, 200, 1470, 1340)
+        self.set_calls: list[tuple[int, int, int, int, int]] = []
+        self.GetWindowRect = _FakeCFunc(self._get_window_rect)
+        self.SetWindowPos = _FakeCFunc(self._set_window_pos)
+        self.GetDpiForWindow = _FakeCFunc(lambda hwnd: int(round(96 * self.scale)))
+        self.MonitorFromWindow = _FakeCFunc(lambda hwnd, flags: 1)
+        self.GetMonitorInfoW = _FakeCFunc(self._get_monitor_info)
+        self.SystemParametersInfoW = _FakeCFunc(lambda *args: 0)
+
+    def _get_window_rect(self, hwnd, ptr):
+        obj = ptr._obj
+        obj.left, obj.top, obj.right, obj.bottom = self.rect
+        return 1
+
+    def _set_window_pos(self, hwnd, after, x, y, cx, cy, flags):
+        self.set_calls.append((int(x), int(y), int(cx), int(cy), int(flags)))
+        self.rect = (int(x), int(y), int(x) + int(cx), int(y) + int(cy))
+        return 1
+
+    def _get_monitor_info(self, monitor, ptr):
+        info = ptr._obj
+        info.rcWork.left = 0
+        info.rcWork.top = 0
+        info.rcWork.right = 2560
+        info.rcWork.bottom = 1440
+        return 1
+
+
+def test_set_workspace_expanded_win32_dpi_and_persist(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ctypes
+
+    user32 = _FakeUser32ForWorkspace(scale=1.5)
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(user32=user32))
+
+    window = FakeWindow(width=570, height=800, x=900, y=200)
+    window.native = SimpleNamespace(Handle=SimpleNamespace(ToInt32=lambda: 12345), _scale=1.5)
+    api = Api()
+    api.bind_window(window)
+
+    assert api.set_workspace_expanded(True) == {"ok": True, "workspace_expanded": True}
+    x, y, cx, cy, _flags = user32.set_calls[-1]
+    assert (x, cx) == (90, 1380)
+    assert x + cx == 1470
+    assert (y, cy) == (200, 1140)
+
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _persist_window_state(window, api)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["window_width"] == 380
+    assert saved["window_x"] == 600
+
+    # 加宽期间切换侧栏，按最新状态恢复
+    assert api.set_sidebar_open(True)["sidebar_open"] is True
+    assert len(user32.set_calls) == 1  # 不调整外层宽度
+    assert api.set_workspace_expanded(False)["workspace_expanded"] is False
+    x2, y2, cx2, cy2, _ = user32.set_calls[-1]
+    assert (x2, cx2) == (1470 - 942, 942)
+    assert (y2, cy2) == (200, 1140)

@@ -594,8 +594,21 @@ def apply_to_open_doc(
         if plan_result is None:
             plan_result = compute_plan(doc, resolved_preset, scope=scope, overrides=overrides, app=app)
 
+        source_path = ""
         try:
-            backup_path = save_snapshot(doc_key, doc_name=doc_name, backup_root=backup_root)
+            source_path = str(doc.FullName or "").strip()
+        except Exception:
+            source_path = ""
+        try:
+            if source_path:
+                backup_path = save_snapshot(
+                    doc_key,
+                    doc_name=doc_name,
+                    backup_root=backup_root,
+                    source_path=source_path,
+                )
+            else:
+                backup_path = save_snapshot(doc_key, doc_name=doc_name, backup_root=backup_root)
         except Exception as exc:
             raise OfficeError(
                 f"备份失败（{exc}），已中止修改且未改动文档，请先按 Ctrl+S 保存文档后重试"
@@ -697,7 +710,7 @@ def apply_to_open_doc(
                             rng = para.Range
                             in_table = is_in_table(para)
 
-                            if scope == "all" and not in_table:
+                            if scope == "all" and not in_table and intent.get("apply_style", True):
                                 style_role = intent["style_role"]
                                 style_name = intent["style_name"]
                                 cache_key = (str(style_role), style_name)

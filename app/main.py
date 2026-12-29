@@ -19,6 +19,10 @@ logger = logging.getLogger("word_format_assistant")
 
 COLLAPSED_OUTER_WIDTH = 380
 SIDEBAR_WIDTH = 248
+WORKSPACE_OUTER_WIDTH = 920
+WORKSPACE_MIN_WIDTH = 680
+_WORKSPACE_MARGIN = 16
+_WORKSPACE_GAP = 32
 _SETTINGS_LOCK = threading.RLock()
 
 _SWP_NOZORDER = 0x0004
@@ -267,6 +271,72 @@ def _work_area_left(user32: Any, hwnd: int) -> int:
     return 0
 
 
+def _work_area_bounds(user32: Any, hwnd: int) -> tuple[int, int, int, int]:
+    try:
+        monitor_from_window = user32.MonitorFromWindow
+        monitor_from_window.argtypes = [wintypes.HWND, wintypes.DWORD]
+        monitor_from_window.restype = wintypes.HANDLE
+        monitor = monitor_from_window(wintypes.HWND(hwnd), _MONITOR_DEFAULTTONEAREST)
+        if monitor:
+            info = _MONITORINFO()
+            info.cbSize = ctypes.sizeof(_MONITORINFO)
+            get_monitor_info = user32.GetMonitorInfoW
+            get_monitor_info.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MONITORINFO)]
+            get_monitor_info.restype = wintypes.BOOL
+            if get_monitor_info(wintypes.HANDLE(monitor), ctypes.byref(info)):
+                rc = info.rcWork
+                return (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom))
+    except Exception:
+        pass
+    try:
+        rect = wintypes.RECT()
+        if user32.SystemParametersInfoW(_SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
+            return (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+    except Exception:
+        pass
+    return (0, 0, 0, 0)
+
+
+def _compute_workspace_bounds(
+    left: int,
+    top: int,
+    right: int,
+    bottom: int,
+    scale: float,
+    work_left: int = 0,
+    work_right: int = 0,
+) -> tuple[int, int, int, int]:
+    desired_width = int(round(WORKSPACE_OUTER_WIDTH * scale))
+    min_width = int(round(WORKSPACE_MIN_WIDTH * scale))
+    width = desired_width
+    if work_right > work_left:
+        available = max(1, (work_right - work_left) - _WORKSPACE_GAP)
+        width = min(width, available)
+        if available >= min_width:
+            width = max(width, min_width)
+    width = max(1, int(width))
+    new_left = right - width
+    left_limit = work_left + _WORKSPACE_MARGIN
+    if new_left < left_limit:
+        new_left = left_limit
+    return (new_left, top, new_left + width, bottom)
+
+
+def _compute_workspace_restore_bounds(
+    pre_bounds: tuple[int, int, int, int],
+    scale: float,
+    sidebar_open: bool,
+    work_left: int = 0,
+) -> tuple[int, int, int, int]:
+    base_width = (COLLAPSED_OUTER_WIDTH + (SIDEBAR_WIDTH if sidebar_open else 0)) * scale
+    width = int(round(base_width))
+    right = pre_bounds[2]
+    new_left = right - width
+    if new_left < work_left:
+        new_left = work_left
+    return (new_left, pre_bounds[1], new_left + width, pre_bounds[3])
+
+
 def _app_icon_path() -> Path:
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
         return Path(sys._MEIPASS) / "scripts" / "app.ico"
@@ -275,7 +345,16 @@ def _app_icon_path() -> Path:
 
 def _persist_window_state(window: Any, api: Any = None) -> None:
     window_x = int(window.x)
-    if api is not None and bool(getattr(api, "_sidebar_open", False)):
+    if api is not None and bool(getattr(api, "_workspace_expanded", False)):
+        base_x = getattr(api, "_workspace_base_logical_x", None)
+        if base_x is not None:
+            window_x = int(base_x)
+        else:
+            try:
+                window_x = int(window.x) + int(window.width) - COLLAPSED_OUTER_WIDTH
+            except Exception:
+                pass
+    elif api is not None and bool(getattr(api, "_sidebar_open", False)):
         collapsed_x = getattr(api, "_collapsed_logical_x", None)
         if collapsed_x is not None:
             window_x = int(collapsed_x)
@@ -300,6 +379,9 @@ class Api:
         self._sidebar_open = False
         self._collapsed_bounds: tuple[int, int, int, int] | None = None
         self._collapsed_logical_x: int | None = None
+        self._workspace_expanded = False
+        self._pre_workspace_bounds: tuple[int, int, int, int] | None = None
+        self._workspace_base_logical_x: int | None = None
         self._window_op_lock = threading.Lock()
         self._fallback_base_x: int | None = None
         self._fallback_base_width: int | None = None
@@ -682,6 +764,15 @@ class Api:
         except Exception as exc:
             return self._handle_error(exc, "提取模板规则")
 
+    def rebase_extraction(self, extraction: dict[str, Any], base_preset_id: str) -> dict[str, Any]:
+        try:
+            from app.rules.extract import rebase_extraction
+
+            data = rebase_extraction(extraction, base_preset_id)
+            return {"ok": True, "extraction": data}
+        except Exception as exc:
+            return self._handle_error(exc, "切换基础预设")
+
     def preview_mapping(
         self,
         extraction: dict[str, Any],
@@ -711,6 +802,103 @@ class Api:
             return {"ok": True, "saved": saved, "presets": list_presets()}
         except Exception as exc:
             return self._handle_error(exc, "保存自定义预设")
+
+    def save_imported_preset(
+        self,
+        draft: dict[str, Any],
+        source_meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        try:
+            from app.rules.spec import list_presets, save_imported_preset
+
+            saved = save_imported_preset(draft, source_meta=source_meta)
+            item = {
+                "id": saved["id"],
+                "name": saved["name"],
+                "builtin": False,
+                "path": saved.get("path"),
+            }
+            return {"ok": True, "saved": item, "presets": list_presets()}
+        except Exception as exc:
+            return self._handle_error(exc, "保存导入预设")
+
+    def get_preset_detail(self, preset_id: str) -> dict[str, Any]:
+        try:
+            from app.rules.spec import get_preset_detail
+
+            detail = get_preset_detail(preset_id)
+            return {
+                "ok": True,
+                "preset": detail["preset"],
+                "path": detail["path"],
+                "builtin": bool(detail["builtin"]),
+            }
+        except Exception as exc:
+            return self._handle_error(exc, "读取预设详情")
+
+    def update_custom_preset(self, preset_id: str, draft: dict[str, Any]) -> dict[str, Any]:
+        try:
+            from app.rules.spec import update_custom_preset
+
+            result = update_custom_preset(preset_id, draft)
+            return {
+                "ok": True,
+                "preset": result["preset"],
+                "presets": result["presets"],
+                "path": result.get("path"),
+            }
+        except Exception as exc:
+            return self._handle_error(exc, "更新自定义预设")
+
+    def import_preset_file(self) -> dict[str, Any]:
+        try:
+            from app.rules.spec import import_preset_from_file
+
+            path = _open_file_dialog(
+                "导入预设 YAML",
+                "YAML 文件 (*.yaml;*.yml)|*.yaml;*.yml|所有文件 (*.*)|*.*",
+                owner_hwnd=self._owner_hwnd(),
+            )
+            if not path:
+                return {"ok": True, "cancelled": True}
+            result = import_preset_from_file(path)
+            return {
+                "ok": True,
+                "saved": result["saved"],
+                "presets": result["presets"],
+            }
+        except Exception as exc:
+            return self._handle_error(exc, "导入预设 YAML")
+
+    def export_custom_preset(self, preset_id: str) -> dict[str, Any]:
+        try:
+            import re as _re
+
+            import yaml
+
+            from app.rules.spec import get_preset_detail
+
+            detail = get_preset_detail(preset_id)
+            preset = detail["preset"]
+            name = str(preset.get("name") or preset_id)
+            safe_name = _re.sub(r'[\\/:*?"<>|]', "_", name).strip().strip(".") or preset_id
+            path = _open_file_dialog(
+                "导出预设 YAML",
+                "YAML 文件 (*.yaml;*.yml)|*.yaml;*.yml|所有文件 (*.*)|*.*",
+                owner_hwnd=self._owner_hwnd(),
+                save=True,
+                default_name=f"{safe_name}.yaml",
+            )
+            if not path:
+                return {"ok": True, "cancelled": True}
+            target = Path(path)
+            if target.suffix.lower() not in (".yaml", ".yml"):
+                target = target.with_name(target.name + ".yaml")
+            text = yaml.safe_dump(preset, allow_unicode=True, sort_keys=False, default_flow_style=False)
+            target.write_text(text, encoding="utf-8")
+            return {"ok": True, "path": str(target)}
+        except Exception as exc:
+            return self._handle_error(exc, "导出预设 YAML")
 
     def _logical_window_x(self) -> int | None:
         try:
@@ -831,10 +1019,161 @@ class Api:
             self._fallback_base_x = None
             self._fallback_base_width = None
 
+    def _set_window_bounds_win32(self, hwnd: int, target: tuple[int, int, int, int]) -> None:
+        from app.com.connect import OfficeError
+
+        user32 = ctypes.windll.user32
+        try:
+            set_pos = user32.SetWindowPos
+            set_pos.argtypes = [
+                wintypes.HWND,
+                wintypes.HWND,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                wintypes.UINT,
+            ]
+            set_pos.restype = wintypes.BOOL
+            moved = set_pos(
+                wintypes.HWND(hwnd),
+                None,
+                int(target[0]),
+                int(target[1]),
+                int(target[2] - target[0]),
+                int(target[3] - target[1]),
+                _SWP_NOZORDER | _SWP_NOACTIVATE,
+            )
+        except Exception as exc:
+            raise OfficeError(f"调整窗口大小失败：{exc}") from exc
+        if not moved:
+            raise OfficeError("调整窗口大小失败")
+
+    def _apply_workspace_win32(self, hwnd: int, expand: bool) -> None:
+        from app.com.connect import OfficeError
+
+        user32 = ctypes.windll.user32
+        rect = wintypes.RECT()
+        try:
+            get_rect = user32.GetWindowRect
+            get_rect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+            get_rect.restype = wintypes.BOOL
+            rect_ok = get_rect(wintypes.HWND(hwnd), ctypes.byref(rect))
+        except Exception as exc:
+            raise OfficeError(f"读取窗口位置失败：{exc}") from exc
+        if not rect_ok:
+            raise OfficeError("读取窗口位置失败")
+        current = (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+        scale = self._window_scale(user32, hwnd)
+        work = _work_area_bounds(user32, hwnd)
+        if expand:
+            self._pre_workspace_bounds = current
+            if self._sidebar_open and self._collapsed_logical_x is not None:
+                base_x = int(self._collapsed_logical_x)
+            else:
+                base_x = int(round(current[2] / scale)) - COLLAPSED_OUTER_WIDTH
+            self._workspace_base_logical_x = base_x
+            target = _compute_workspace_bounds(
+                current[0],
+                current[1],
+                current[2],
+                current[3],
+                scale,
+                work[0],
+                work[2],
+            )
+        else:
+            pre = self._pre_workspace_bounds or current
+            target = _compute_workspace_restore_bounds(
+                pre,
+                scale,
+                self._sidebar_open,
+                work[0],
+            )
+        self._set_window_bounds_win32(hwnd, target)
+
+    def _apply_workspace_fallback(self, window: Any, expand: bool) -> None:
+        x = int(window.x)
+        y = int(window.y)
+        width = int(window.width)
+        height = int(window.height)
+        if expand:
+            pre = (x, y, x + width, y + height)
+            self._pre_workspace_bounds = pre
+            if self._sidebar_open and self._collapsed_logical_x is not None:
+                base_x = int(self._collapsed_logical_x)
+            elif self._sidebar_open:
+                base_x = (x + width) - COLLAPSED_OUTER_WIDTH
+            else:
+                base_x = x
+            self._workspace_base_logical_x = base_x
+            target = _compute_workspace_bounds(x, y, x + width, y + height, 1.0)
+            window.resize(target[2] - target[0], target[3] - target[1])
+            window.move(target[0], target[1])
+        else:
+            pre = self._pre_workspace_bounds or (x, y, x + width, y + height)
+            target = _compute_workspace_restore_bounds(pre, 1.0, self._sidebar_open)
+            window.resize(target[2] - target[0], target[3] - target[1])
+            window.move(target[0], target[1])
+
+    def _finish_workspace_restore(self) -> None:
+        self._sidebar_open = bool(self._sidebar_open)
+        if self._sidebar_open:
+            if self._workspace_base_logical_x is not None:
+                self._collapsed_logical_x = int(self._workspace_base_logical_x)
+            self._fallback_base_x = self._collapsed_logical_x
+            self._fallback_base_width = COLLAPSED_OUTER_WIDTH
+        else:
+            self._collapsed_logical_x = None
+            self._fallback_base_x = None
+            self._fallback_base_width = None
+        self._collapsed_bounds = None
+        self._pre_workspace_bounds = None
+        self._workspace_base_logical_x = None
+
+    def set_workspace_expanded(self, expanded: bool) -> dict[str, Any]:
+        try:
+            expanded = bool(expanded)
+            with self._window_op_lock:
+                if expanded == self._workspace_expanded:
+                    return {"ok": True, "workspace_expanded": self._workspace_expanded}
+                window = self._window
+                if expanded:
+                    if window is None:
+                        self._workspace_expanded = True
+                        return {"ok": True, "workspace_expanded": True}
+                    hwnd = self._owner_hwnd()
+                    if os.name == "nt" and hwnd:
+                        self._apply_workspace_win32(hwnd, True)
+                    else:
+                        self._apply_workspace_fallback(window, True)
+                    self._workspace_expanded = True
+                else:
+                    if window is not None:
+                        hwnd = self._owner_hwnd()
+                        if os.name == "nt" and hwnd:
+                            self._apply_workspace_win32(hwnd, False)
+                        else:
+                            self._apply_workspace_fallback(window, False)
+                    self._finish_workspace_restore()
+                    self._workspace_expanded = False
+                return {"ok": True, "workspace_expanded": self._workspace_expanded}
+        except Exception as exc:
+            return self._handle_error(exc, "调整工作区窗口")
+
     def set_sidebar_open(self, open_flag: bool) -> dict[str, Any]:
         try:
             open_flag = bool(open_flag)
             with self._window_op_lock:
+                if self._workspace_expanded:
+                    self._sidebar_open = open_flag
+                    if open_flag:
+                        if self._workspace_base_logical_x is not None:
+                            self._collapsed_logical_x = int(self._workspace_base_logical_x)
+                    else:
+                        self._collapsed_logical_x = None
+                        self._collapsed_bounds = None
+                    return {"ok": True, "sidebar_open": self._sidebar_open}
                 window = self._window
                 if window is None:
                     self._sidebar_open = open_flag
@@ -886,29 +1225,23 @@ class Api:
 
     def get_settings_overview(self) -> dict[str, Any]:
         try:
+            from app.engine.backup_manager import _list_backups
             from app.paths import backups_dir, custom_presets_dir, logs_dir
 
             settings = load_settings()
             bdir = backups_dir()
-            count = 0
-            total_bytes = 0
-            if bdir.is_dir():
-                for item in bdir.rglob("*"):
-                    try:
-                        if not item.is_file():
-                            continue
-                        size = item.stat().st_size
-                    except OSError:
-                        continue
-                    count += 1
-                    total_bytes += int(size)
+            backup_summary = _list_backups(bdir)["summary"]
             return {
                 "ok": True,
                 "settings": {
                     "on_top": bool(settings.get("on_top", True)),
                     "auto_check_update": bool(settings.get("auto_check_update", True)),
                 },
-                "backup": {"count": count, "total_bytes": total_bytes, "path": str(bdir)},
+                "backup": {
+                    "count": int(backup_summary["count"]),
+                    "total_bytes": int(backup_summary["total_bytes"]),
+                    "path": str(bdir),
+                },
                 "paths": {
                     "presets_dir": str(custom_presets_dir()),
                     "backups_dir": str(bdir),
@@ -937,39 +1270,71 @@ class Api:
 
     def delete_custom_preset(self, preset_id: str) -> dict[str, Any]:
         try:
-            from app.paths import custom_presets_dir
-            from app.rules.spec import list_presets, presets_dir
+            from app.rules.spec import (
+                _custom_file_for_entry,
+                _is_safe_preset_id,
+                _resolve_entry,
+                list_presets,
+            )
 
-            if (
-                not isinstance(preset_id, str)
-                or not preset_id
-                or preset_id in (".", "..")
-                or "/" in preset_id
-                or "\\" in preset_id
-                or Path(preset_id).name != preset_id
-            ):
+            if not _is_safe_preset_id(preset_id):
                 raise ValueError("预设标识无效")
-            if any(item["id"] == preset_id and item["builtin"] for item in list_presets()) or (
-                presets_dir() / f"{preset_id}.yaml"
-            ).is_file():
-                raise ValueError(f"内置预设「{preset_id}」不能删除")
-            custom_dir = custom_presets_dir()
-            resolved_custom = custom_dir.resolve()
-            targets: list[Path] = []
-            for suffix in (".yaml", ".yml"):
-                candidate = custom_dir / f"{preset_id}{suffix}"
-                try:
-                    if candidate.is_file() and candidate.resolve().parent == resolved_custom:
-                        targets.append(candidate)
-                except OSError:
-                    continue
-            if not targets:
+            entry = _resolve_entry(preset_id)
+            if entry is None:
                 raise ValueError(f"找不到自定义预设「{preset_id}」")
-            for target in targets:
-                target.unlink()
+            if entry.get("builtin"):
+                raise ValueError(f"内置预设「{preset_id}」不能删除")
+            target = _custom_file_for_entry(entry)
+            target.unlink()
             return {"ok": True, "presets": list_presets()}
         except Exception as exc:
             return self._handle_error(exc, "删除自定义预设")
+
+    def list_backups(self) -> dict[str, Any]:
+        try:
+            from app.engine.backup_manager import _list_backups
+            from app.paths import backups_dir
+
+            data = _list_backups(backups_dir())
+            return {"ok": True, "backups": data["backups"], "summary": data["summary"]}
+        except Exception as exc:
+            return self._handle_error(exc, "读取备份列表")
+
+    def delete_backups(self, ids: list[str]) -> dict[str, Any]:
+        try:
+            from app.engine.backup_manager import delete_backups
+            from app.paths import backups_dir
+
+            return delete_backups(backups_dir(), ids)
+        except Exception as exc:
+            return self._handle_error(exc, "删除备份")
+
+    def reveal_backup(self, backup_id: str) -> dict[str, Any]:
+        try:
+            from app.engine.backup_manager import reveal_backup
+            from app.paths import backups_dir
+
+            return reveal_backup(backups_dir(), backup_id)
+        except Exception as exc:
+            return self._handle_error(exc, "在文件夹中显示备份")
+
+    def open_backup(self, backup_id: str) -> dict[str, Any]:
+        try:
+            from app.engine.backup_manager import open_backup
+            from app.paths import backups_dir
+
+            return open_backup(backups_dir(), backup_id)
+        except Exception as exc:
+            return self._handle_error(exc, "打开备份文件")
+
+    def reveal_source_doc(self, backup_id: str) -> dict[str, Any]:
+        try:
+            from app.engine.backup_manager import reveal_source_doc
+            from app.paths import backups_dir
+
+            return reveal_source_doc(backups_dir(), backup_id)
+        except Exception as exc:
+            return self._handle_error(exc, "定位原文档")
 
     def open_data_dir(self, kind: str) -> dict[str, Any]:
         try:

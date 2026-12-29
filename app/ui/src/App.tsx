@@ -10,7 +10,9 @@ import type {
   Extraction,
   OpenDoc,
   PlanResult,
+  PresetData,
   PresetItem,
+  PresetSourceMeta,
   RoleOption,
   ScopeKey,
   UpdateState,
@@ -33,8 +35,10 @@ import {
   Spinner,
 } from './icons';
 import DoneView from './components/DoneView';
+import BackupWorkbench from './components/BackupWorkbench';
 import HomeView from './components/HomeView';
 import PlanWorkbench from './components/PlanWorkbench';
+import PresetWorkbench from './components/PresetWorkbench';
 import ReportView from './components/ReportView';
 import SettingsPanel from './components/SettingsPanel';
 import TemplateModal from './components/TemplateModal';
@@ -42,6 +46,7 @@ import UpdatePromptModal from './components/UpdatePromptModal';
 
 type ViewKey = 'home' | 'report' | 'plan' | 'done';
 type PlanOrigin = 'home' | 'report' | null;
+type WorkspaceModal = 'template' | 'presets' | 'backups' | null;
 
 interface RunMeta {
   presetName: string;
@@ -50,11 +55,6 @@ interface RunMeta {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function baseName(path: string): string {
-  const parts = path.split(/[\\/]/);
-  return parts[parts.length - 1] || path;
 }
 
 export default function App() {
@@ -79,8 +79,11 @@ export default function App() {
   const [runMeta, setRunMeta] = useState<RunMeta | null>(null);
 
   const [extraction, setExtraction] = useState<Extraction | null>(null);
-  const [mapping, setMapping] = useState<Record<string, string>>({});
-  const [templateName, setTemplateName] = useState('');
+  const [workspaceModal, setWorkspaceModal] = useState<WorkspaceModal>(null);
+  const [workspaceCloseTick, setWorkspaceCloseTick] = useState(0);
+  const [presetManagerInitialId, setPresetManagerInitialId] = useState<string | undefined>(undefined);
+  const [backupRefreshTick, setBackupRefreshTick] = useState(0);
+  const [overviewRefreshTick, setOverviewRefreshTick] = useState(0);
 
   const [busyAction, setBusyAction] = useState<BusyAction>('');
   const [refreshing, setRefreshing] = useState(false);
@@ -106,6 +109,7 @@ export default function App() {
   const docKeyRef = useRef('');
   const viewRef = useRef<ViewKey>('home');
   const sidebarBusyRef = useRef(false);
+  const workspaceModalRef = useRef<WorkspaceModal>(null);
   const updateMutationRef = useRef(0);
   const updatePromptVersionRef = useRef('');
   docKeyRef.current = docKey;
@@ -272,6 +276,7 @@ export default function App() {
 
   const resetResultViews = () => {
     setPlan(null);
+    setPlanPresetName('');
     setReport(null);
     setApplyResult(null);
     setPlanOrigin(null);
@@ -288,18 +293,58 @@ export default function App() {
     resetResultViews();
   };
 
-  const handleSelectPreset = (id: string) => {
+  const applyPresetChange = (id: string, noticeText?: string) => {
     if (busy) return;
+    const hadResult = Boolean(plan || report || applyResult);
     setPresetId(id);
     setScope('all');
     resetResultViews();
+    if (noticeText) setNotice(noticeText);
+    else if (hadResult) setNotice('预设已切换，请重新生成清单后再应用');
     void callApi('save_last_preset', id).catch(() => undefined);
   };
 
-  const handleSettingsSelectPreset = (id: string) => {
+  const handleSelectPreset = (id: string) => {
+    applyPresetChange(id);
+  };
+
+  const handleSettingsSelectPreset = (id: string, noticeText?: string) => {
+    applyPresetChange(id, noticeText);
+  };
+
+  const handleCurrentPresetEdited = (id: string) => {
+    if (id !== presetId) return;
+    resetResultViews();
+    setNotice('当前预设已修改，请重新生成清单');
+  };
+
+  const handleBackupsChanged = () => {
+    setOverviewRefreshTick((current) => current + 1);
+  };
+
+  const openWorkspaceModal = (kind: Exclude<WorkspaceModal, null>, initialPresetId?: string) => {
     if (busy) return;
-    setPresetId(id);
-    void callApi('save_last_preset', id).catch(() => undefined);
+    if (kind === 'presets') setPresetManagerInitialId(initialPresetId);
+    setWorkspaceCloseTick(0);
+    if (workspaceModalRef.current === null) {
+      workspaceModalRef.current = kind;
+      setWorkspaceModal(kind);
+      void callApi('set_workspace_expanded', true).catch((err) => {
+        setError(errorMessage(err));
+      });
+    } else {
+      workspaceModalRef.current = kind;
+      setWorkspaceModal(kind);
+    }
+  };
+
+  const closeWorkspaceModal = () => {
+    workspaceModalRef.current = null;
+    setWorkspaceModal(null);
+    setExtraction(null);
+    void callApi('set_workspace_expanded', false).catch((err) => {
+      setError(errorMessage(err));
+    });
   };
 
   const handleScopeChange = (nextScope: ScopeKey) => {
@@ -539,19 +584,14 @@ export default function App() {
     try {
       const picked = await callApi('pick_template');
       if (!picked.path) return;
-      const res = await callApi(
-        'extract_template',
-        picked.path,
-        presetId || null,
-      );
-      const ext = res.extraction;
-      const initialMapping: Record<string, string> = {};
-      for (const candidate of ext.style_candidates || []) {
-        initialMapping[candidate.style_id] = candidate.suggested_role || '';
-      }
-      setExtraction(ext);
-      setMapping(initialMapping);
-      setTemplateName(ext.preset_draft?.name || `${baseName(picked.path)} 预设`);
+      const res = await callApi('extract_template', picked.path, 'office_common');
+      workspaceModalRef.current = 'template';
+      setWorkspaceCloseTick(0);
+      setWorkspaceModal('template');
+      setExtraction(res.extraction);
+      void callApi('set_workspace_expanded', true).catch((err) => {
+        setError(errorMessage(err));
+      });
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -559,39 +599,42 @@ export default function App() {
     }
   };
 
-  const handleSaveTemplate = async () => {
-    if (!extraction || busy) return;
-    if (!templateName.trim()) {
-      setError('请填写预设名称');
-      return;
-    }
+  const handleExtractTemplate = async (path: string): Promise<Extraction> => {
     setBusyAction('template');
     setError('');
     try {
-      const res = await callApi(
-        'save_custom_preset',
-        extraction,
-        mapping,
-        templateName.trim(),
-      );
+      const res = await callApi('extract_template', path, 'office_common');
+      return res.extraction;
+    } catch (err) {
+      setError(errorMessage(err));
+      throw err;
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleSaveImportedPreset = async (
+    draft: PresetData,
+    sourceMeta: PresetSourceMeta | null,
+  ): Promise<void> => {
+    if (busy) return;
+    setBusyAction('template');
+    setError('');
+    try {
+      const res = await callApi('save_imported_preset', draft, sourceMeta);
       setPresets(res.presets || []);
+      closeWorkspaceModal();
       setPresetId(res.saved.id);
-      setExtraction(null);
-      resetResultViews();
       setScope('all');
+      resetResultViews();
       setNotice(`已保存自定义预设「${res.saved.name}」并选中，可直接用于规范化`);
       void callApi('save_last_preset', res.saved.id).catch(() => undefined);
     } catch (err) {
       setError(errorMessage(err));
+      throw err;
     } finally {
       setBusyAction('');
     }
-  };
-
-  const closeModal = () => {
-    if (busy) return;
-    setExtraction(null);
-    setError('');
   };
 
   const handleChangeOnTop = async (next: boolean) => {
@@ -685,14 +728,12 @@ export default function App() {
         target?.closest('button, a, [role="button"], [role="tab"]'),
       );
       if (event.key === 'Escape') {
-        if (batchOpen) return;
-        if (extraction) {
-          if (!busy) {
-            event.preventDefault();
-            closeModal();
-          }
+        if (workspaceModal) {
+          event.preventDefault();
+          setWorkspaceCloseTick((current) => current + 1);
           return;
         }
+        if (batchOpen) return;
         if (sidebarOpen) {
           event.preventDefault();
           void setSidebarOpenSafe(false);
@@ -714,6 +755,7 @@ export default function App() {
       if (
         event.key === 'Enter' &&
         view === 'plan' &&
+        !workspaceModal &&
         !extraction &&
         !batchOpen &&
         !sidebarOpen &&
@@ -1059,6 +1101,10 @@ export default function App() {
           onTop={onTop}
           onChangeOnTop={handleChangeOnTop}
           onImportTemplate={() => void handleImportTemplate()}
+          onOpenPresetManager={(initialId) => openWorkspaceModal('presets', initialId)}
+          onOpenBackupManager={() => openWorkspaceModal('backups')}
+          onRefreshBackups={() => setBackupRefreshTick((current) => current + 1)}
+          overviewRefreshTick={overviewRefreshTick}
           importBusy={busyAction === 'template'}
           busy={busy}
           bootstrapVersion={version}
@@ -1158,19 +1204,41 @@ export default function App() {
         </footer>
       </div>
 
-      {extraction && (
+      {workspaceModal === 'template' && extraction && (
         <TemplateModal
           extraction={extraction}
-          mapping={mapping}
-          templateName={templateName}
+          presets={presets}
           roles={roles}
-          sourceName={baseName(extraction.source_file)}
           busy={busy}
           error={error}
-          onNameChange={setTemplateName}
-          onMappingChange={setMapping}
-          onSave={() => void handleSaveTemplate()}
-          onClose={closeModal}
+          closeRequestTick={workspaceCloseTick}
+          onLoadTemplate={handleExtractTemplate}
+          onSave={handleSaveImportedPreset}
+          onClose={closeWorkspaceModal}
+        />
+      )}
+
+      {workspaceModal === 'presets' && (
+        <PresetWorkbench
+          presets={presets}
+          currentPresetId={presetId}
+          roles={roles}
+          busy={busy}
+          initialPresetId={presetManagerInitialId}
+          closeRequestTick={workspaceCloseTick}
+          onClose={closeWorkspaceModal}
+          onPresetsChange={setPresets}
+          onUsePreset={(id, noticeText) => applyPresetChange(id, noticeText)}
+          onCurrentPresetEdited={handleCurrentPresetEdited}
+        />
+      )}
+
+      {workspaceModal === 'backups' && (
+        <BackupWorkbench
+          closeRequestTick={workspaceCloseTick}
+          refreshTick={backupRefreshTick}
+          onClose={closeWorkspaceModal}
+          onBackupsChanged={handleBackupsChanged}
         />
       )}
 
