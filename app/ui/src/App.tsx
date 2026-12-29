@@ -869,32 +869,41 @@ export default function App() {
         </button>
       </div>
 
-      <div className="mt-2 flex items-center gap-1.5">
-        <select
-          data-testid="preset-select"
-          aria-label="格式预设"
-          value={presetId}
-          disabled={busy}
-          onChange={(event) => handleSelectPreset(event.target.value)}
-          className="control-field h-8 min-w-0 flex-1 px-2.5 text-[11.5px] text-slate-700 outline-none disabled:bg-slate-50 disabled:opacity-60"
+      <div className="mt-2">
+        <label
+          htmlFor="preset-select"
+          className="mb-1 block px-0.5 text-[10.5px] font-medium text-slate-500"
         >
-          {presets.length === 0 && <option value="">未发现可用预设</option>}
-          {presets.map((preset) => (
-            <option key={preset.id} value={preset.id}>
-              {preset.name}
-              {preset.builtin ? '' : '（自定义）'}
-            </option>
-          ))}
-        </select>
-        {currentPreset && (
-          <span
-            className={`inline-flex h-6 shrink-0 items-center rounded-md px-2 text-[10.5px] font-medium ${
-              currentPreset.builtin ? 'bg-slate-100 text-slate-600' : 'bg-blue-50 text-blue-700'
-            }`}
+          下拉选择预设
+        </label>
+        <div className="flex items-center gap-1.5">
+          <select
+            id="preset-select"
+            data-testid="preset-select"
+            aria-label="格式预设"
+            value={presetId}
+            disabled={busy}
+            onChange={(event) => handleSelectPreset(event.target.value)}
+            className="control-field h-8 min-w-0 flex-1 px-2.5 text-[11.5px] text-slate-700 outline-none disabled:bg-slate-50 disabled:opacity-60"
           >
-            {currentPreset.builtin ? '内置' : '自定义'}
-          </span>
-        )}
+            {presets.length === 0 && <option value="">未发现可用预设</option>}
+            {presets.map((preset) => (
+              <option key={preset.id} value={preset.id}>
+                {preset.name}
+                {preset.builtin ? '' : '（自定义）'}
+              </option>
+            ))}
+          </select>
+          {currentPreset && (
+            <span
+              className={`inline-flex h-6 shrink-0 items-center rounded-md px-2 text-[10.5px] font-medium ${
+                currentPreset.builtin ? 'bg-slate-100 text-slate-600' : 'bg-blue-50 text-blue-700'
+              }`}
+            >
+              {currentPreset.builtin ? '内置' : '自定义'}
+            </span>
+          )}
+        </div>
       </div>
     </div>
   );
