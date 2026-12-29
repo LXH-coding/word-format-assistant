@@ -4,10 +4,12 @@ import ctypes
 import json
 import logging
 import os
+import shutil
 import sys
 import threading
 import uuid
 from ctypes import wintypes
+from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
@@ -31,6 +33,8 @@ _SWP_NOMOVE = 0x0002
 _SWP_NOACTIVATE = 0x0010
 _SPI_GETWORKAREA = 0x0030
 _MONITOR_DEFAULTTONEAREST = 2
+# Windows 最小化离屏占位坐标（如 -32000，DPI 缩放后如 -21332）远小于正常副屏负坐标。
+_MINIMIZED_COORD_THRESHOLD = -10000
 
 OFN_PATHMUSTEXIST = 0x00000800
 OFN_FILEMUSTEXIST = 0x00001000
@@ -167,16 +171,36 @@ def _pick_folder_dialog(title: str, owner_hwnd: int = 0) -> str:
     return _run_dialog_in_sta(run)
 
 
+def _backup_corrupt_settings(path: Path) -> None:
+    try:
+        if not path.is_file() or path.stat().st_size <= 0:
+            return
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup = path.with_name(f"settings.corrupt-{stamp}.json")
+        index = 1
+        while backup.exists():
+            backup = path.with_name(f"settings.corrupt-{stamp}-{index}.json")
+            index += 1
+        try:
+            os.replace(path, backup)
+        except OSError:
+            shutil.copy2(path, backup)
+    except Exception:
+        pass
+
+
 def load_settings() -> dict[str, Any]:
     path = settings_path()
     with _SETTINGS_LOCK:
-        try:
-            if path.is_file():
-                data = json.loads(path.read_text(encoding="utf-8"))
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
                 if isinstance(data, dict):
                     return data
-        except Exception as exc:
-            logger.warning("读取设置失败：%s", exc)
+                logger.warning("读取设置失败：根节点不是对象")
+            except Exception as exc:
+                logger.warning("读取设置失败：%s", exc)
+            _backup_corrupt_settings(path)
     return {}
 
 
@@ -297,6 +321,145 @@ def _work_area_bounds(user32: Any, hwnd: int) -> tuple[int, int, int, int]:
     return (0, 0, 0, 0)
 
 
+def _resolve_startup_window_position(
+    x: Any,
+    y: Any,
+    width: int,
+    height: int,
+    scale: float,
+    work_area: tuple[int, int, int, int] | None,
+) -> tuple[int, int] | None:
+    """校验启动时从 settings 读出的窗口逻辑坐标。
+
+    work_area 应传入候选点 (x, y) 最近显示器的工作区物理像素矩形
+    (left, top, right, bottom)；None 表示无法获取屏幕信息（非 Windows 或查询失败）。
+    规则：
+    - x/y 必须是非 bool 整数且均 >= -10000，否则返回 None（由系统默认放置）；
+    - work_area 为 None 时直接返回 (x, y)；
+    - 将 work_area 按 scale 换算为逻辑矩形后，若窗口与工作区在宽高方向的重叠
+      均 >= 120 逻辑像素，原样返回 (x, y)；否则（完全离屏或露出过少）返回 None，
+      交给系统默认居中/默认位置创建窗口，不做夹紧。
+    """
+    if isinstance(x, bool) or isinstance(y, bool):
+        return None
+    if not isinstance(x, int) or not isinstance(y, int):
+        return None
+    if x < _MINIMIZED_COORD_THRESHOLD or y < _MINIMIZED_COORD_THRESHOLD:
+        return None
+    if work_area is None:
+        return (x, y)
+    try:
+        left, top, right, bottom = work_area
+        s = float(scale)
+        if s <= 0:
+            s = 1.0
+        wl = round(left / s)
+        wt = round(top / s)
+        wr = round(right / s)
+        wb = round(bottom / s)
+        if wr <= wl or wb <= wt:
+            return (x, y)
+        overlap_w = min(x + width, wr) - max(x, wl)
+        overlap_h = min(y + height, wb) - max(y, wt)
+        if overlap_w >= 120 and overlap_h >= 120:
+            return (x, y)
+        return None
+    except Exception:
+        return (x, y)
+
+
+def _startup_work_area_and_scale(
+    x: Any = None,
+    y: Any = None,
+) -> tuple[tuple[int, int, int, int] | None, float]:
+    """获取候选坐标最近显示器的工作区物理矩形与 DPI 缩放倍数。
+
+    非 Windows 或任何异常返回 (None, 1.0)。
+    """
+    if os.name != "nt":
+        return (None, 1.0)
+    try:
+        import ctypes.wintypes
+
+        user32 = ctypes.windll.user32
+    except Exception:
+        return (None, 1.0)
+    monitor: Any = None
+    try:
+        if (
+            isinstance(x, int)
+            and not isinstance(x, bool)
+            and isinstance(y, int)
+            and not isinstance(y, bool)
+        ):
+            class _POINT(ctypes.Structure):
+                _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+            monitor_from_point = user32.MonitorFromPoint
+            monitor_from_point.argtypes = [_POINT, wintypes.DWORD]
+            monitor_from_point.restype = wintypes.HANDLE
+            monitor = monitor_from_point(_POINT(int(x), int(y)), _MONITOR_DEFAULTTONEAREST)
+    except Exception:
+        monitor = None
+    work_area: tuple[int, int, int, int] | None = None
+    try:
+        if monitor:
+            info = _MONITORINFO()
+            info.cbSize = ctypes.sizeof(_MONITORINFO)
+            get_monitor_info = user32.GetMonitorInfoW
+            get_monitor_info.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MONITORINFO)]
+            get_monitor_info.restype = wintypes.BOOL
+            if get_monitor_info(wintypes.HANDLE(monitor), ctypes.byref(info)):
+                rc = info.rcWork
+                work_area = (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom))
+    except Exception:
+        work_area = None
+    if work_area is None:
+        try:
+            rect = wintypes.RECT()
+            if user32.SystemParametersInfoW(_SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
+                work_area = (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+        except Exception:
+            work_area = None
+    if work_area is None:
+        return (None, 1.0)
+    scale = 1.0
+    try:
+        if monitor:
+            shcore = ctypes.windll.shcore
+            dpi_x = wintypes.UINT()
+            dpi_y = wintypes.UINT()
+            get_dpi = shcore.GetDpiForMonitor
+            get_dpi.argtypes = [
+                wintypes.HANDLE,
+                wintypes.UINT,
+                ctypes.POINTER(wintypes.UINT),
+                ctypes.POINTER(wintypes.UINT),
+            ]
+            get_dpi.restype = ctypes.c_long
+            if (
+                get_dpi(wintypes.HANDLE(monitor), 0, ctypes.byref(dpi_x), ctypes.byref(dpi_y)) == 0
+                and dpi_x.value > 0
+            ):
+                scale = dpi_x.value / 96.0
+    except Exception:
+        scale = 1.0
+    return (work_area, scale)
+
+
+def _startup_window_height(settings: Any) -> int:
+    raw = settings.get("window_height") if isinstance(settings, dict) else None
+    height = 760
+    if raw is not None and not isinstance(raw, bool):
+        try:
+            candidate = int(raw)
+        except (TypeError, ValueError):
+            candidate = 0
+        if candidate:
+            height = candidate
+    return max(520, min(height, 1400))
+
+
 def _compute_workspace_bounds(
     left: int,
     top: int,
@@ -343,30 +506,89 @@ def _app_icon_path() -> Path:
     return Path(__file__).resolve().parent.parent / "scripts" / "app.ico"
 
 
-def _persist_window_state(window: Any, api: Any = None) -> None:
-    window_x = int(window.x)
-    if api is not None and bool(getattr(api, "_workspace_expanded", False)):
-        base_x = getattr(api, "_workspace_base_logical_x", None)
-        if base_x is not None:
-            window_x = int(base_x)
-        else:
+def _is_window_minimized(window: Any, api: Any = None) -> bool:
+    try:
+        minimized = getattr(window, "minimized", False)
+        if minimized is True:
+            return True
+        if callable(minimized):
             try:
-                window_x = int(window.x) + int(window.width) - COLLAPSED_OUTER_WIDTH
+                if bool(minimized()):
+                    return True
             except Exception:
                 pass
-    elif api is not None and bool(getattr(api, "_sidebar_open", False)):
-        collapsed_x = getattr(api, "_collapsed_logical_x", None)
-        if collapsed_x is not None:
-            window_x = int(collapsed_x)
-    _update_settings(
-        {
-            "window_width": COLLAPSED_OUTER_WIDTH,
-            "window_height": int(window.height),
-            "window_x": window_x,
-            "window_y": int(window.y),
-            "on_top": bool(window.on_top),
-        }
-    )
+    except Exception:
+        pass
+    if os.name != "nt":
+        return False
+    try:
+        hwnd = 0
+        if api is not None:
+            try:
+                hwnd = int(api._owner_hwnd())
+            except Exception:
+                hwnd = 0
+        if not hwnd:
+            native = getattr(window, "native", None)
+            handle = getattr(native, "Handle", None)
+            if handle is not None:
+                try:
+                    hwnd = int(handle)
+                except Exception:
+                    try:
+                        hwnd = int(handle.ToInt32())
+                    except Exception:
+                        hwnd = 0
+        if not hwnd:
+            return False
+        import ctypes.wintypes
+
+        return bool(ctypes.windll.user32.IsIconic(ctypes.wintypes.HWND(hwnd)))
+    except Exception:
+        return False
+
+
+def _is_offscreen_minimized_coord(value: Any) -> bool:
+    if isinstance(value, bool) or value is None:
+        return False
+    try:
+        return int(value) < _MINIMIZED_COORD_THRESHOLD
+    except (TypeError, ValueError):
+        return False
+
+
+def _persist_window_state(window: Any, api: Any = None) -> None:
+    patch: dict[str, Any] = {
+        "window_width": COLLAPSED_OUTER_WIDTH,
+        "on_top": bool(window.on_top),
+    }
+    if not _is_window_minimized(window, api):
+        window_x = int(window.x)
+        if api is not None and bool(getattr(api, "_workspace_expanded", False)):
+            base_x = getattr(api, "_workspace_base_logical_x", None)
+            if base_x is not None:
+                window_x = int(base_x)
+            else:
+                try:
+                    window_x = int(window.x) + int(window.width) - COLLAPSED_OUTER_WIDTH
+                except Exception:
+                    pass
+        elif api is not None and bool(getattr(api, "_sidebar_open", False)):
+            collapsed_x = getattr(api, "_collapsed_logical_x", None)
+            if collapsed_x is not None:
+                window_x = int(collapsed_x)
+        window_y = int(window.y)
+        try:
+            window_height = int(window.height)
+        except Exception:
+            window_height = 0
+        if not _is_offscreen_minimized_coord(window_x):
+            patch["window_x"] = window_x
+        if not _is_offscreen_minimized_coord(window_y):
+            patch["window_y"] = window_y
+        if 0 < window_height < 10000:
+            patch["window_height"] = window_height
+    _update_settings(patch)
 
 
 class Api:
@@ -1474,10 +1696,11 @@ def main() -> int:
 
     settings = load_settings()
     width = COLLAPSED_OUTER_WIDTH
-    height = int(settings.get("window_height") or 760)
-    height = max(520, min(height, 1400))
+    height = _startup_window_height(settings)
     x = settings.get("window_x")
     y = settings.get("window_y")
+    work_area, scale = _startup_work_area_and_scale(x, y)
+    pos = _resolve_startup_window_position(x, y, width, height, scale, work_area)
 
     api = Api()
     index_path = _ui_index_path()
@@ -1496,9 +1719,8 @@ def main() -> int:
     else:
         logger.error("前端构建产物不存在：%s", index_path)
         kwargs["html"] = _fallback_html(f"未找到前端构建文件：{index_path}")
-    if isinstance(x, int) and isinstance(y, int):
-        kwargs["x"] = x
-        kwargs["y"] = y
+    if pos is not None:
+        kwargs["x"], kwargs["y"] = pos
 
     window = webview.create_window(**kwargs)
     api.bind_window(window)
